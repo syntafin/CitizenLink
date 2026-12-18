@@ -4,8 +4,10 @@ mod autostart;
 mod config;
 mod discord;
 mod i18n;
+mod layout;
 mod log_watcher;
 mod parser;
+mod secret_store;
 mod settings_ui;
 mod state;
 mod telemetry;
@@ -19,7 +21,7 @@ use crate::i18n::Language;
 use crate::log_watcher::{is_star_citizen_running, LogWatcher};
 use crate::parser::apply_log_line;
 use crate::state::PresenceState;
-use crate::telemetry::TelemetryClient;
+use crate::telemetry::{TelemetryClient, TelemetryConnectionState};
 use crate::updater::UpdateResult;
 use image::imageops::FilterType;
 use std::env;
@@ -55,7 +57,7 @@ struct WorkerState {
     handle: Option<JoinHandle<()>>,
 }
 
-fn spawn_worker() -> WorkerState {
+fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerState {
     let active = Arc::new(AtomicBool::new(true));
     let reload = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -69,7 +71,12 @@ fn spawn_worker() -> WorkerState {
         let mut watcher = LogWatcher::new();
         let mut state = PresenceState::default();
         let mut discord = DiscordClient::new(config.discord_app_id.clone());
-        let telemetry = TelemetryClient::start(config.use_telemetry);
+        let telemetry = TelemetryClient::start(
+            config.use_telemetry,
+            config.telemetry_port,
+            secret_store::load_passphrase(),
+        );
+        let mut last_tel_state: Option<TelemetryConnectionState> = None;
 
         let mut last_process_check = Instant::now() - Duration::from_secs(10);
         let mut game_running = true;
@@ -79,6 +86,12 @@ fn spawn_worker() -> WorkerState {
         let mut last_update_check = Instant::now() - AUTO_UPDATE_INTERVAL + Duration::from_secs(5);
 
         while !w_shutdown.load(Ordering::SeqCst) {
+            let cur_tel_state = telemetry.connection_state();
+            if last_tel_state != Some(cur_tel_state) {
+                last_tel_state = Some(cur_tel_state);
+                let _ = proxy.send_event(AppEvent::TelemetryStateChanged(cur_tel_state));
+            }
+
             if last_update_check.elapsed() >= AUTO_UPDATE_INTERVAL {
                 last_update_check = Instant::now();
                 if let Ok(UpdateResult::Updated { .. }) = updater::check_and_update() {
@@ -89,7 +102,11 @@ fn spawn_worker() -> WorkerState {
 
             if w_reload.swap(false, Ordering::SeqCst) {
                 config = Config::load(&resolve_config_path());
-                telemetry.set_enabled(config.use_telemetry);
+                telemetry.reconfigure(
+                    config.use_telemetry,
+                    config.telemetry_port,
+                    secret_store::load_passphrase(),
+                );
                 watcher = LogWatcher::new();
                 state.reset();
                 discord.close();
@@ -128,13 +145,13 @@ fn spawn_worker() -> WorkerState {
                 for line in &lines {
                     apply_log_line(&mut state, line);
                 }
-                if watcher.current_path().is_some() {
+                let snap = if config.use_telemetry {
+                    telemetry.latest()
+                } else {
+                    None
+                };
+                if watcher.current_path().is_some() || snap.is_some() {
                     let lang = Language::from_config_str(&config.language);
-                    let snap = if config.use_telemetry {
-                        telemetry.latest()
-                    } else {
-                        None
-                    };
                     let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
                     discord.update(&rendered);
                 }
@@ -158,6 +175,8 @@ fn spawn_worker() -> WorkerState {
 struct TrayApp {
     _tray: Option<TrayIcon>,
     status_item: MenuItem,
+    telemetry_status_item: MenuItem,
+    last_telemetry_state: TelemetryConnectionState,
     toggle_item: MenuItem,
     reload_item: MenuItem,
     settings_item: MenuItem,
@@ -186,6 +205,7 @@ struct TrayApp {
 enum AppEvent {
     Menu(MenuEvent),
     SettingsSaved,
+    TelemetryStateChanged(TelemetryConnectionState),
 }
 
 impl TrayApp {
@@ -206,6 +226,7 @@ impl TrayApp {
             false,
             None,
         );
+        let telemetry_status_item = MenuItem::new(tr.tray_telemetry_log_fallback, false, None);
         let toggle_item = MenuItem::new(tr.tray_stop, true, None);
         let reload_item = MenuItem::new(tr.tray_reload, true, None);
         let settings_item = MenuItem::new(tr.tray_settings, true, None);
@@ -252,6 +273,7 @@ impl TrayApp {
         let menu = Menu::new();
         let _ = menu.append_items(&[
             &status_item,
+            &telemetry_status_item,
             &PredefinedMenuItem::separator(),
             &toggle_item,
             &reload_item,
@@ -276,9 +298,13 @@ impl TrayApp {
             .build()
             .expect("Tray-Icon konnte nicht erstellt werden");
 
+        let worker = spawn_worker(proxy.clone());
+
         Self {
             _tray: Some(tray),
             status_item,
+            telemetry_status_item,
+            last_telemetry_state: TelemetryConnectionState::Disconnected,
             toggle_item,
             reload_item,
             settings_item,
@@ -295,7 +321,7 @@ impl TrayApp {
             autostart_item,
             update_item,
             quit_item,
-            worker: Some(spawn_worker()),
+            worker: Some(worker),
             updating: Arc::new(AtomicBool::new(false)),
             settings_open: Arc::new(AtomicBool::new(false)),
             proxy,
@@ -344,9 +370,20 @@ impl TrayApp {
         self.quit_item.set_text(tr.tray_quit);
 
         self.sync_env_checks(&cfg.preferred_env);
+        self.update_telemetry_tray_label();
         self.require_process_item
             .set_checked(cfg.require_running_process);
         self.autostart_item.set_checked(autostart::is_enabled());
+    }
+
+    fn update_telemetry_tray_label(&self) {
+        let tr = self.lang.strings();
+        let text = match self.last_telemetry_state {
+            TelemetryConnectionState::Connected => tr.tray_telemetry_connected,
+            TelemetryConnectionState::Unauthenticated => tr.tray_telemetry_unauth,
+            _ => tr.tray_telemetry_log_fallback,
+        };
+        self.telemetry_status_item.set_text(text);
     }
 
     fn update_config_and_reload(&self, mutator: impl FnOnce(&mut Config)) {
@@ -403,6 +440,11 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 if let Some(worker) = &self.worker {
                     worker.reload.store(true, Ordering::SeqCst);
                 }
+                return;
+            }
+            AppEvent::TelemetryStateChanged(state) => {
+                self.last_telemetry_state = state;
+                self.update_telemetry_tray_label();
                 return;
             }
         };
@@ -482,15 +524,23 @@ impl ApplicationHandler<AppEvent> for TrayApp {
         } else if event.id == self.open_config_item.id() {
             self.open_config_in_editor();
         } else if event.id == self.wizard_item.id() {
-            let mut cfg = Config::load(&resolve_config_path());
-            wizard::run_first_run_wizard(&mut cfg, &self.config_path);
-            self.sync_env_checks(&cfg.preferred_env);
-            self.require_process_item
-                .set_checked(cfg.require_running_process);
-            self.autostart_item.set_checked(autostart::is_enabled());
-            if let Some(worker) = &self.worker {
-                worker.reload.store(true, Ordering::SeqCst);
+            if self.settings_open.swap(true, Ordering::SeqCst) {
+                return;
             }
+            let settings_open = Arc::clone(&self.settings_open);
+            let proxy = self.proxy.clone();
+            thread::spawn(move || {
+                if let Ok(exe) = env::current_exe() {
+                    if let Ok(mut child) = Command::new(exe).arg("--onboarding").spawn() {
+                        if let Ok(status) = child.wait() {
+                            if status.success() {
+                                let _ = proxy.send_event(AppEvent::SettingsSaved);
+                            }
+                        }
+                    }
+                }
+                settings_open.store(false, Ordering::SeqCst);
+            });
         } else if event.id == self.autostart_item.id() {
             let desired = self.autostart_item.is_checked();
             if let Err(err) = autostart::set_enabled(desired) {
@@ -578,6 +628,10 @@ fn main() {
         let saved = settings_ui::run_settings_window();
         std::process::exit(if saved { 0 } else { 2 });
     }
+    if args.iter().any(|a| a == "--onboarding") {
+        let saved = settings_ui::run_onboarding_window();
+        std::process::exit(if saved { 0 } else { 2 });
+    }
     if args.iter().any(|a| a == "--install-autostart") {
         if let Err(err) = autostart::set_enabled(true) {
             eprintln!("{err}");
@@ -599,7 +653,8 @@ fn main() {
     let mut initial_config = Config::load(&read_path);
 
     if force_setup || !initial_config.setup_completed {
-        wizard::run_first_run_wizard(&mut initial_config, &write_path);
+        let _ = settings_ui::run_onboarding_window();
+        initial_config = Config::load(&resolve_config_path());
     }
 
     let event_loop = EventLoop::<AppEvent>::with_user_event()

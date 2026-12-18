@@ -5,8 +5,8 @@ A Windows system tray application written in Rust that reads Star Citizen's `Gam
 ## Features
 
 - **Log-based state tracking:** Parses `Game.log` for game mode (Startup, Main Menu, Loading, Persistent Universe, Arena Commander), player name, system, shard, region, location, jurisdiction, armistice/hangar/quantum status, and current ship with manufacturer icons.
-- **Optional live telemetry (gRPC):** Connects to Star Citizen's local `GameTelemetryService` (`127.0.0.1:2942` / `50051`) to refine ship, crew role (Pilot / Gunner / Crew), on-foot/EVA state, flight mode (NAV / SCM / Landed / Quantum Ready), downed status, combat/shield warnings, vitals, environment, and optional aUEC balance — falling back seamlessly to `Game.log` if disabled or unavailable.
-- **Settings window & multi-language support (DE / EN / FR):** Includes a GUI settings window (`--settings` or via the tray menu) with plain-language descriptions, a live Discord preview, and automatic Windows language detection (`language = "auto"`).
+- **Official CIG Star Citizen SDK Telemetry (`sc-telemetry-client` / `sc-telemetry-proto`):** Connects to Star Citizen's official local `GameTelemetryService` (`127.0.0.1:2942`) using your in-game **Game Telemetry Passphrase** (stored encrypted via Windows DPAPI). Enriches Discord Rich Presence with live location hierarchy, Quantum Travel destination & ETA, Operator Mode (Mining, Salvage, Scanning, Turret, Refuel), tracked contract & progress, CrimeStat, crew role, flight mode, downed/combat alerts, vitals, environment, optional aUEC balance, and optional server FPS/ping — falling back seamlessly to `Game.log` whenever telemetry is disabled or unavailable.
+- **Customizable Presence Layout & Live Preview (`egui`):** Choose from built-in presets (*Standard*, *Compact*, *Detailed Pilot*, *Streamer / Privacy*) or freely arrange which data blocks appear on Line 1 (`details`) and Line 2 (`state`), pick separators (`•`, `|`, `—`, `/`), icons, hover texts, and timer mode — with an interactive Discord card live preview (supporting both preset scenarios and live in-game data) and multi-language support (DE / EN / FR).
 - **Multi-environment support:** Searches configured base directories for `LIVE`, `PTU`, `EPTU`, and `TECH-PREVIEW`, or locks to a specific environment via `preferred_env`.
 - **Process check:** Automatically clears Discord Rich Presence when `StarCitizen.exe` is not running (configurable via `require_running_process`).
 - **System tray integration:** Runs in the Windows tray with controls to pause/resume, pick the Star Citizen folder, switch the preferred environment (`Auto`, `LIVE`, `PTU`, `EPTU`, `TECH-PREVIEW`), toggle the running-process check and Windows autostart, open `config.toml`, re-run the setup wizard, and quit.
@@ -64,14 +64,11 @@ show_balance_auec = false
 
 ### Enabling Star Citizen Live Telemetry (Optional)
 
-To allow Star Citizen to expose its local read-only gRPC telemetry stream:
-1. Set the Windows environment variable `GRPC_CLIENT_SERVER_ENABLED=true`.
-2. Add the following lines to `user.cfg` in your Star Citizen channel folder (e.g. `StarCitizen\LIVE\user.cfg`):
-   ```ini
-   grpc.client.server.enabled = 1
-   server.game.telemetry.enabled = 1
-   ```
-3. Restart the RSI Launcher and Star Citizen.
+To allow Star Citizen to expose its official local gRPC telemetry stream:
+1. In Star Citizen, open **Options > Comms, FOIP, VR & Head Tracking** and scroll to the bottom.
+2. Set **Game Telemetry** to **Yes** (or add `server.game.telemetry.enabled = 1` to `user.cfg`).
+3. Click **Game Telemetry Passphrase** to copy your passphrase.
+4. Open **Star Citizen Presence → Settings → Telemetry**, paste the passphrase (stored locally encrypted via Windows DPAPI), and click **Test Connection**.
 
 ## Development
 
@@ -155,6 +152,6 @@ Publishing a GitHub release triggers `.github/workflows/release.yml`, which runs
 3. Keep the PR scoped to the task and describe what changed, why, and how it was tested.
 4. Target `main` and ensure there are no unresolved merge conflicts.
 
-## License
+## License & Notices
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+This project's original code is licensed under the MIT License (see [LICENSE](LICENSE)). It integrates the official [Star Citizen SDK](https://github.com/cig-oss/starcitizen-sdk), which is licensed under the Star Citizen Developer Terms and Licence for free, non-commercial Star Citizen projects. This is an **unofficial and independent** community project. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.

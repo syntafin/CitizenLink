@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use crate::autostart;
 use crate::config::{discover_sc_base_dirs, has_any_sc_env, Config};
 use crate::i18n::Language;

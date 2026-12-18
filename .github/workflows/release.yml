@@ -30,6 +30,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Install protoc
+        uses: arduino/setup-protoc@v3
+
       - name: Run tests
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}

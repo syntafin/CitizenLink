@@ -287,8 +287,8 @@ mod tests {
         apply_log_line(&mut s, r#"<2026-11-20T08:56:29.404Z> [Notice] <SHUDEvent_OnNotification> Added notification "You have joined channel 'Kruger L-21 Wolf : Syntafin'."#);
 
         let rendered = s.render(Language::De);
-        assert_eq!(rendered.details, "PU (PTU): Nyx • US-East");
-        assert_eq!(rendered.state, "Kruger L-21 Wolf • Levski");
+        assert_eq!(rendered.details, "PU (PTU): Nyx • US-East • Levski");
+        assert_eq!(rendered.state, "Kruger L-21 Wolf");
         assert_eq!(rendered.large_image, "starcitizen_white");
         assert_eq!(rendered.small_image.as_deref(), Some("kruger"));
 
@@ -316,7 +316,8 @@ mod tests {
         // NOT AUTH Quantum Travel von anderem Spieler darf Levski nicht löschen
         apply_log_line(&mut s, r#"<2026-11-20T09:21:00.000Z> [Notice] <Quantum Drive Arrived - Arrived at Final Destination> [ItemNavigation][CL][40088] | NOT AUTH | ANVL_Asgard_123[123]|CSCItemNavigation::OnQuantumDriveArrived"#);
         let r1 = s.render(Language::De);
-        assert_eq!(r1.state, "Drake Corsair (Crew: Kumpel) • Levski");
+        assert_eq!(r1.details, "PU: Nyx • US-East • Levski");
+        assert_eq!(r1.state, "Drake Corsair (Crew: Kumpel)");
         assert_eq!(r1.small_image.as_deref(), Some("drake"));
 
         // Abflug / Leaving Armistice setzt Landezone zurück
@@ -324,24 +325,25 @@ mod tests {
         apply_log_line(&mut s, r#"<2026-11-20T09:30:30.365Z> [Notice] <SHUDEvent_OnNotification> Added notification "Leaving Armistice Zone - Caution Advised: ""#);
         apply_log_line(&mut s, r#"<2026-11-20T09:30:34.550Z> [Notice] <Update Inventory Location> Player [Syntafin] is changing location. Landing [3723364946] -> [0]. Location [3723364946] -> [2627827560]. Pending [0]"#);
         let r2 = s.render(Language::De);
-        assert_eq!(r2.state, "Drake Corsair (Crew: Kumpel) • Ungoverned");
+        assert_eq!(r2.details, "PU: Nyx • US-East • Ungoverned");
+        assert_eq!(r2.state, "Drake Corsair (Crew: Kumpel)");
 
         // Eigenes AUTH Quantum Travel
         apply_log_line(&mut s, r#"<2026-11-20T09:35:00.000Z> [Notice] <Quantum Drive Arrived - Arrived at Final Destination> [ItemNavigation][CL][40088] | AUTH | DRAK_Corsair_123[123]|CSCItemNavigation::OnQuantumDriveArrived"#);
         let r3 = s.render(Language::De);
-        assert_eq!(r3.state, "Drake Corsair (Crew: Kumpel) • Quantum-Ziel erreicht");
+        assert_eq!(r3.details, "PU: Nyx • US-East • Quantum-Ziel erreicht");
+        assert_eq!(r3.state, "Drake Corsair (Crew: Kumpel)");
 
         let r3_en = s.render(Language::En);
-        assert_eq!(
-            r3_en.state,
-            "Drake Corsair (Crew: Kumpel) • Quantum Destination Reached"
-        );
+        assert_eq!(r3_en.details, "PU: Nyx • US-East • Quantum Destination Reached");
+        assert_eq!(r3_en.state, "Drake Corsair (Crew: Kumpel)");
 
         let r3_fr = s.render(Language::Fr);
         assert_eq!(
-            r3_fr.state,
-            "Drake Corsair (Équipage: Kumpel) • Destination Quantum atteinte"
+            r3_fr.details,
+            "PU: Nyx • US-East • Destination Quantum atteinte"
         );
+        assert_eq!(r3_fr.state, "Drake Corsair (Équipage: Kumpel)");
     }
 
     #[test]

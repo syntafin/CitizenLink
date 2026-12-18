@@ -1,156 +1,40 @@
-use bytes::{Buf, BufMut, Bytes, BytesMut};
-use prost::Message;
+use sc_telemetry_client::{
+    connect, list_triggerable_actions, stream, ClientError, ConnectionStatus, ContractLatch,
+    Passphrase,
+};
+use sc_telemetry_proto::v1::{
+    game_event::GameEventType, ActorCrewRole, ActorLocomotionState, ActorOperatorMode, GameState,
+    QuantumTravelState, TelemetryStreamResponse, VehicleMasterMode, VehicleType,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
 
-const TELEMETRY_PORTS: &[u16] = &[2942, 50051];
-const GRPC_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
+pub const DEFAULT_TELEMETRY_PORT: u16 = 2942;
 const STALE_TIMEOUT: Duration = Duration::from_secs(5);
 
-// --- Protobuf-Schema (sc.game.telemetry.v1) ---
-
-#[derive(Clone, PartialEq, Message)]
-pub struct TelemetryStreamResponse {
-    #[prost(message, optional, tag = "3")]
-    pub vehicle: Option<VehicleFrame>,
-    #[prost(message, optional, tag = "5")]
-    pub events: Option<EventsFrame>,
-    #[prost(message, optional, tag = "6")]
-    pub actor: Option<ActorFrame>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VehicleFrame {
-    #[prost(message, optional, tag = "2")]
-    pub state: Option<VehicleState>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VehicleState {
-    #[prost(string, tag = "1")]
-    pub name: String,
-    #[prost(string, tag = "2")]
-    pub class_name: String,
-    #[prost(string, tag = "3")]
-    pub manufacturer: String,
-    #[prost(int32, tag = "4")]
-    pub r#type: i32,
-    #[prost(message, optional, tag = "7")]
-    pub annunciators: Option<VehicleAnnunciator>,
-    #[prost(message, optional, tag = "8")]
-    pub flight: Option<VehicleFlight>,
-    #[prost(message, optional, tag = "10")]
-    pub shields: Option<VehicleShields>,
-    #[prost(float, tag = "11")]
-    pub health: f32,
-    #[prost(message, optional, tag = "12")]
-    pub master_mode: Option<VehicleMasterModeState>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VehicleAnnunciator {
-    #[prost(int32, tag = "6")]
-    pub qdrv: i32,
-    #[prost(int32, tag = "9")]
-    pub hit: i32,
-    #[prost(int32, tag = "10")]
-    pub misl: i32,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VehicleFlight {
-    #[prost(message, optional, tag = "1")]
-    pub state: Option<VehicleFlightState>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VehicleFlightState {
-    #[prost(bool, tag = "1")]
-    pub is_landed: bool,
-    #[prost(int32, optional, tag = "2")]
-    pub gear: Option<i32>,
-    #[prost(int32, optional, tag = "3")]
-    pub vtol: Option<i32>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VehicleShields {
-    #[prost(float, tag = "1")]
-    pub level: f32,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VehicleMasterModeState {
-    #[prost(int32, tag = "1")]
-    pub mode: i32,
-    #[prost(bool, tag = "2")]
-    pub spooled: bool,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct EventsFrame {
-    #[prost(message, repeated, tag = "1")]
-    pub events: Vec<GameEvent>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct GameEvent {
-    #[prost(int32, tag = "1")]
-    pub r#type: i32,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct ActorFrame {
-    #[prost(message, optional, tag = "1")]
-    pub vitals: Option<ActorVitals>,
-    #[prost(message, optional, tag = "2")]
-    pub state: Option<ActorState>,
-    #[prost(message, optional, tag = "3")]
-    pub environment: Option<ActorEnvironment>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct Gauge {
-    #[prost(float, tag = "1")]
-    pub current: f32,
-    #[prost(float, tag = "2")]
-    pub max: f32,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct ActorVitals {
-    #[prost(message, optional, tag = "1")]
-    pub health: Option<Gauge>,
-    #[prost(message, optional, tag = "2")]
-    pub oxygen: Option<Gauge>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct ActorState {
-    #[prost(int32, tag = "1")]
-    pub locomotion: i32,
-    #[prost(int32, tag = "2")]
-    pub crew_role: i32,
-    #[prost(string, tag = "3")]
-    pub seat_name: String,
-    #[prost(int64, tag = "4")]
-    pub uec_balance: i64,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct ActorEnvironment {
-    #[prost(float, tag = "1")]
-    pub external_temperature: f32,
-    #[prost(float, tag = "2")]
-    pub ambient_radiation_rate: f32,
-    #[prost(bool, tag = "3")]
-    pub breathable_atmosphere: bool,
-}
-
 // --- Normalisierte Domänen-Typen ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TelemetryConnectionState {
+    #[default]
+    Disabled,
+    MissingPassphrase,
+    Connecting,
+    Connected,
+    Unauthenticated,
+    Disconnected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GameSessionState {
+    #[default]
+    Unknown,
+    FrontEnd,
+    Loading,
+    InGame,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LocomotionState {
@@ -171,6 +55,22 @@ pub enum CrewRole {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OperatorMode {
+    #[default]
+    Unknown,
+    Inactive,
+    Flight,
+    Combat,
+    Turret,
+    Missile,
+    Scanning,
+    Mining,
+    QuantumNavigation,
+    Refuel,
+    Salvage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MasterMode {
     #[default]
     Unknown,
@@ -179,15 +79,95 @@ pub enum MasterMode {
     Stealth,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VehicleKind {
+    #[default]
+    Unknown,
+    Spaceship,
+    Ground,
+    Gravlev,
+    Boat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuantumState {
+    #[default]
+    Unknown,
+    Off,
+    Idle,
+    Aligning,
+    Traveling,
+    Cooldown,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuantumTelemetry {
+    pub state: QuantumState,
+    pub destination: Option<String>,
+    pub eta_seconds: Option<f32>,
+    pub remaining_distance_m: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationTelemetry {
+    /// Outermost first: System, Planet, Moon, Local
+    pub hierarchy: Vec<String>,
+    pub jurisdiction: Option<String>,
+    pub armistice_zone: bool,
+}
+
+impl LocationTelemetry {
+    pub fn system(&self) -> Option<&str> {
+        self.hierarchy.first().map(String::as_str)
+    }
+
+    pub fn leaf(&self) -> Option<&str> {
+        self.hierarchy.last().map(String::as_str)
+    }
+
+    pub fn full_path(&self) -> String {
+        self.hierarchy.join(" • ")
+    }
+
+    /// Planet/Mond + lokaler Ort (ohne System, da System meist schon im Header steht).
+    pub fn sub_location(&self) -> Option<String> {
+        match self.hierarchy.len() {
+            0 | 1 => None,
+            2 => Some(self.hierarchy[1].clone()),
+            _ => Some(self.hierarchy[1..].join(" • ")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractTelemetry {
+    pub title: String,
+    pub giver_name: Option<String>,
+    pub current_objective: Option<String>,
+    pub objectives_completed: u32,
+    pub objectives_total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DebugTelemetry {
+    pub client_fps: f32,
+    pub server_fps: Option<f32>,
+    pub ping_ms: Option<f32>,
+    pub shard_name: Option<String>,
+    pub shard_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleTelemetry {
-    pub instance_name: String,
+    pub display_name: String,
     pub class_name: String,
     pub manufacturer: String,
+    pub kind: VehicleKind,
     pub is_landed: bool,
     pub master_mode: MasterMode,
     pub quantum_spooled: bool,
-    pub health: f32,
+    pub quantum: Option<QuantumTelemetry>,
+    pub health: Option<f32>,
     pub shields_level: Option<f32>,
     pub under_fire: bool,
     pub missile_warning: bool,
@@ -196,8 +176,16 @@ pub struct VehicleTelemetry {
 #[derive(Debug, Clone)]
 pub struct TelemetrySnapshot {
     pub updated_at: Instant,
+    pub game_state: GameSessionState,
+    pub menu_open: bool,
+    pub game_mode: Option<String>,
+    pub player_name: Option<String>,
     pub locomotion: LocomotionState,
     pub crew_role: CrewRole,
+    pub operator_mode: OperatorMode,
+    pub location: Option<LocationTelemetry>,
+    pub contract: Option<ContractTelemetry>,
+    pub crime_stat: u32,
     pub uec_balance: Option<i64>,
     pub is_downed: bool,
     pub low_health: bool,
@@ -206,14 +194,23 @@ pub struct TelemetrySnapshot {
     pub external_temperature: Option<f32>,
     pub ambient_radiation: Option<f32>,
     pub vehicle: Option<VehicleTelemetry>,
+    pub debug: Option<DebugTelemetry>,
 }
 
 impl Default for TelemetrySnapshot {
     fn default() -> Self {
         Self {
             updated_at: Instant::now(),
+            game_state: GameSessionState::Unknown,
+            menu_open: false,
+            game_mode: None,
+            player_name: None,
             locomotion: LocomotionState::Unknown,
             crew_role: CrewRole::Unknown,
+            operator_mode: OperatorMode::Unknown,
+            location: None,
+            contract: None,
+            crime_stat: 0,
             uec_balance: None,
             is_downed: false,
             low_health: false,
@@ -222,6 +219,7 @@ impl Default for TelemetrySnapshot {
             external_temperature: None,
             ambient_radiation: None,
             vehicle: None,
+            debug: None,
         }
     }
 }
@@ -231,14 +229,57 @@ impl TelemetrySnapshot {
         self.updated_at.elapsed() <= STALE_TIMEOUT
     }
 
-    pub fn apply_frame(&mut self, frame: &TelemetryStreamResponse) {
+    pub fn apply_frame(
+        &mut self,
+        frame: &TelemetryStreamResponse,
+        contract_latch: &mut ContractLatch,
+    ) {
         self.updated_at = Instant::now();
+        contract_latch.absorb(frame);
+
+        if let Some(game) = &frame.game {
+            self.game_state = match GameState::try_from(game.state).ok() {
+                Some(GameState::FrontEnd) => GameSessionState::FrontEnd,
+                Some(GameState::Loading) => GameSessionState::Loading,
+                Some(GameState::InGame) => GameSessionState::InGame,
+                _ => GameSessionState::Unknown,
+            };
+            self.menu_open = game.menu_open;
+            let trimmed_mode = game.game_mode.trim();
+            self.game_mode = if trimmed_mode.is_empty() {
+                None
+            } else {
+                Some(trimmed_mode.to_string())
+            };
+
+            self.debug = game.debug.as_ref().map(|d| DebugTelemetry {
+                client_fps: d.fps,
+                server_fps: d.server.as_ref().map(|s| s.fps),
+                ping_ms: d.network.as_ref().map(|n| n.ping_ms),
+                shard_name: d
+                    .shard_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+                shard_id: d
+                    .shard_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+            });
+        }
 
         if let Some(events_frame) = &frame.events {
             for ev in &events_frame.events {
-                match ev.r#type {
-                    2 | 6 => self.is_downed = true,     // DEAD / DOWNED
-                    1 | 5 => self.is_downed = false,    // SPAWN / RESPAWN
+                match GameEventType::try_from(ev.r#type).ok() {
+                    Some(GameEventType::ActorDead | GameEventType::ActorDowned) => {
+                        self.is_downed = true;
+                    }
+                    Some(GameEventType::ActorSpawn | GameEventType::ActorRespawn) => {
+                        self.is_downed = false;
+                    }
                     _ => {}
                 }
             }
@@ -246,21 +287,82 @@ impl TelemetrySnapshot {
 
         if let Some(actor) = &frame.actor {
             if let Some(state) = &actor.state {
-                self.locomotion = match state.locomotion {
-                    1 => LocomotionState::OnFoot,
-                    2 => LocomotionState::Eva,
-                    3 => LocomotionState::Seated,
+                self.locomotion = match ActorLocomotionState::try_from(state.locomotion).ok() {
+                    Some(ActorLocomotionState::OnFoot) => LocomotionState::OnFoot,
+                    Some(ActorLocomotionState::Eva) => LocomotionState::Eva,
+                    Some(ActorLocomotionState::Seated) => LocomotionState::Seated,
                     _ => LocomotionState::Unknown,
                 };
-                self.crew_role = match state.crew_role {
-                    1 => CrewRole::Pilot,
-                    2 => CrewRole::Gunner,
-                    3 => CrewRole::Crew,
+                self.crew_role = match ActorCrewRole::try_from(state.crew_role).ok() {
+                    Some(ActorCrewRole::Pilot) => CrewRole::Pilot,
+                    Some(ActorCrewRole::Gunner) => CrewRole::Gunner,
+                    Some(ActorCrewRole::Crew) => CrewRole::Crew,
                     _ => CrewRole::Unknown,
                 };
+                self.operator_mode = state
+                    .operator_mode
+                    .and_then(|m| ActorOperatorMode::try_from(m).ok())
+                    .map(|m| match m {
+                        ActorOperatorMode::Inactive => OperatorMode::Inactive,
+                        ActorOperatorMode::Flight => OperatorMode::Flight,
+                        ActorOperatorMode::Combat => OperatorMode::Combat,
+                        ActorOperatorMode::Turret => OperatorMode::Turret,
+                        ActorOperatorMode::Missile => OperatorMode::Missile,
+                        ActorOperatorMode::Scanning => OperatorMode::Scanning,
+                        ActorOperatorMode::Mining => OperatorMode::Mining,
+                        ActorOperatorMode::QuantumNavigation => OperatorMode::QuantumNavigation,
+                        ActorOperatorMode::Refuel => OperatorMode::Refuel,
+                        ActorOperatorMode::Salvage => OperatorMode::Salvage,
+                        ActorOperatorMode::Unspecified => OperatorMode::Unknown,
+                    })
+                    .unwrap_or(OperatorMode::Unknown);
+
+                self.crime_stat = state.crime_stat;
+                let trimmed_player = state.player_name.trim();
+                if !trimmed_player.is_empty() {
+                    self.player_name = Some(trimmed_player.to_string());
+                }
                 if state.uec_balance > 0 {
                     self.uec_balance = Some(state.uec_balance);
                 }
+
+                self.location = state.location.as_ref().and_then(|loc| {
+                    let hierarchy: Vec<String> = loc
+                        .hierarchy
+                        .iter()
+                        .map(|n| {
+                            let disp = n.display_name.trim();
+                            if disp.is_empty() {
+                                n.id.trim().to_string()
+                            } else {
+                                disp.to_string()
+                            }
+                        })
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let jurisdiction = loc
+                        .jurisdiction
+                        .as_ref()
+                        .map(|j| {
+                            let disp = j.display_name.trim();
+                            if disp.is_empty() {
+                                j.id.trim().to_string()
+                            } else {
+                                disp.to_string()
+                            }
+                        })
+                        .filter(|s| !s.is_empty());
+
+                    if hierarchy.is_empty() && jurisdiction.is_none() && !loc.armistice_zone {
+                        None
+                    } else {
+                        Some(LocationTelemetry {
+                            hierarchy,
+                            jurisdiction,
+                            armistice_zone: loc.armistice_zone,
+                        })
+                    }
+                });
             }
 
             if let Some(vitals) = &actor.vitals {
@@ -271,7 +373,6 @@ impl TelemetrySnapshot {
                         if hp.current <= 0.0 {
                             self.is_downed = true;
                         } else if ratio > 0.5 && self.is_downed {
-                            // Sicherheits-Reset, falls Respawn-Event verpasst wurde
                             self.is_downed = false;
                         }
                     }
@@ -288,7 +389,44 @@ impl TelemetrySnapshot {
                 self.external_temperature = Some(env.external_temperature);
                 self.ambient_radiation = Some(env.ambient_radiation_rate);
             }
+        } else {
+            self.locomotion = LocomotionState::Unknown;
+            self.crew_role = CrewRole::Unknown;
+            self.operator_mode = OperatorMode::Unknown;
+            self.location = None;
+            self.crime_stat = 0;
         }
+
+        // Aktiven Vertrag aus dem ContractLatch übernehmen
+        self.contract = contract_latch
+            .current()
+            .and_then(|tracked| tracked.details.as_deref())
+            .and_then(|d| {
+                let title = d.title.trim();
+                if title.is_empty() {
+                    return None;
+                }
+                let giver_name = {
+                    let g = d.giver_name.trim();
+                    if g.is_empty() {
+                        None
+                    } else {
+                        Some(g.to_string())
+                    }
+                };
+                let current_objective = d
+                    .current_objective
+                    .as_ref()
+                    .map(|o| o.text.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                Some(ContractTelemetry {
+                    title: title.to_string(),
+                    giver_name,
+                    current_objective,
+                    objectives_completed: d.objectives_completed,
+                    objectives_total: d.objectives_total,
+                })
+            });
 
         if self.locomotion == LocomotionState::Seated {
             if let Some(v_frame) = &frame.vehicle {
@@ -299,14 +437,15 @@ impl TelemetrySnapshot {
                         .and_then(|f| f.state.as_ref())
                         .map(|s| s.is_landed)
                         .unwrap_or(false);
+
                     let (master_mode, quantum_spooled) = vs
                         .master_mode
                         .as_ref()
                         .map(|mm| {
-                            let mode = match mm.mode {
-                                1 => MasterMode::Nav,
-                                2 => MasterMode::Scm,
-                                3 => MasterMode::Stealth,
+                            let mode = match VehicleMasterMode::try_from(mm.mode).ok() {
+                                Some(VehicleMasterMode::Navigation) => MasterMode::Nav,
+                                Some(VehicleMasterMode::Scm) => MasterMode::Scm,
+                                Some(VehicleMasterMode::Stealth) => MasterMode::Stealth,
                                 _ => MasterMode::Unknown,
                             };
                             (mode, mm.spooled)
@@ -319,13 +458,52 @@ impl TelemetrySnapshot {
                         .map(|a| (a.hit >= 3, a.misl >= 3))
                         .unwrap_or((false, false));
 
+                    let kind = match VehicleType::try_from(vs.r#type).ok() {
+                        Some(VehicleType::Spaceship) => VehicleKind::Spaceship,
+                        Some(VehicleType::Ground) => VehicleKind::Ground,
+                        Some(VehicleType::Gravlev) => VehicleKind::Gravlev,
+                        Some(VehicleType::Boat) => VehicleKind::Boat,
+                        _ => VehicleKind::Unknown,
+                    };
+
+                    let quantum = vs.quantum_travel.as_ref().map(|qt| {
+                        let q_state = match QuantumTravelState::try_from(qt.state).ok() {
+                            Some(QuantumTravelState::Off) => QuantumState::Off,
+                            Some(QuantumTravelState::Idle) => QuantumState::Idle,
+                            Some(QuantumTravelState::Aligning) => QuantumState::Aligning,
+                            Some(QuantumTravelState::Traveling) => QuantumState::Traveling,
+                            Some(QuantumTravelState::Cooldown) => QuantumState::Cooldown,
+                            _ => QuantumState::Unknown,
+                        };
+                        let destination = qt
+                            .destination
+                            .as_ref()
+                            .map(|d| {
+                                let disp = d.display_name.trim();
+                                if disp.is_empty() {
+                                    d.id.trim().to_string()
+                                } else {
+                                    disp.to_string()
+                                }
+                            })
+                            .filter(|s| !s.is_empty());
+                        QuantumTelemetry {
+                            state: q_state,
+                            destination,
+                            eta_seconds: qt.eta_seconds.filter(|s| *s >= 0.0),
+                            remaining_distance_m: qt.remaining_distance_m.filter(|d| *d >= 0.0),
+                        }
+                    });
+
                     self.vehicle = Some(VehicleTelemetry {
-                        instance_name: vs.name.clone(),
-                        class_name: vs.class_name.clone(),
-                        manufacturer: vs.manufacturer.clone(),
+                        display_name: vs.name.trim().to_string(),
+                        class_name: vs.class_name.trim().to_string(),
+                        manufacturer: vs.manufacturer.trim().to_string(),
+                        kind,
                         is_landed,
                         master_mode,
                         quantum_spooled,
+                        quantum,
                         health: vs.health,
                         shields_level: vs.shields.as_ref().map(|s| s.level),
                         under_fire,
@@ -339,23 +517,48 @@ impl TelemetrySnapshot {
     }
 }
 
-// --- Hintergrund-Client ---
+// --- Hintergrund-Client (basiert auf offizieller sc-telemetry-client Crate) ---
+
+#[derive(Clone, PartialEq, Eq)]
+struct ClientConfig {
+    enabled: bool,
+    port: u16,
+    passphrase: Option<String>,
+}
 
 pub struct TelemetryClient {
-    enabled: Arc<AtomicBool>,
+    config: Arc<Mutex<ClientConfig>>,
+    config_dirty: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
+    connection_state: Arc<Mutex<TelemetryConnectionState>>,
     snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl TelemetryClient {
-    pub fn start(initially_enabled: bool) -> Self {
-        let enabled = Arc::new(AtomicBool::new(initially_enabled));
+    pub fn start(initially_enabled: bool, port: u16, passphrase: Option<String>) -> Self {
+        let initial_state = if !initially_enabled {
+            TelemetryConnectionState::Disabled
+        } else if passphrase.as_deref().unwrap_or("").trim().is_empty() {
+            TelemetryConnectionState::MissingPassphrase
+        } else {
+            TelemetryConnectionState::Connecting
+        };
+
+        let config = Arc::new(Mutex::new(ClientConfig {
+            enabled: initially_enabled,
+            port: normalize_port(port),
+            passphrase,
+        }));
+        let config_dirty = Arc::new(AtomicBool::new(true));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let connection_state = Arc::new(Mutex::new(initial_state));
         let snapshot = Arc::new(Mutex::new(None));
 
-        let c_enabled = Arc::clone(&enabled);
+        let c_config = Arc::clone(&config);
+        let c_dirty = Arc::clone(&config_dirty);
         let c_shutdown = Arc::clone(&shutdown);
+        let c_conn_state = Arc::clone(&connection_state);
         let c_snapshot = Arc::clone(&snapshot);
 
         let handle = thread::spawn(move || {
@@ -365,24 +568,50 @@ impl TelemetryClient {
             else {
                 return;
             };
-            rt.block_on(run_telemetry_loop(c_enabled, c_shutdown, c_snapshot));
+            rt.block_on(run_telemetry_supervisor(
+                c_config,
+                c_dirty,
+                c_shutdown,
+                c_conn_state,
+                c_snapshot,
+            ));
         });
 
         Self {
-            enabled,
+            config,
+            config_dirty,
             shutdown,
+            connection_state,
             snapshot,
             handle: Some(handle),
         }
     }
 
-    pub fn set_enabled(&self, val: bool) {
-        self.enabled.store(val, Ordering::SeqCst);
-        if !val {
+    pub fn reconfigure(&self, enabled: bool, port: u16, passphrase: Option<String>) {
+        let next = ClientConfig {
+            enabled,
+            port: normalize_port(port),
+            passphrase,
+        };
+        if let Ok(mut guard) = self.config.lock() {
+            if *guard != next {
+                *guard = next;
+                self.config_dirty.store(true, Ordering::SeqCst);
+            }
+        }
+        if !enabled {
             if let Ok(mut guard) = self.snapshot.lock() {
                 *guard = None;
             }
+            set_conn_state(&self.connection_state, TelemetryConnectionState::Disabled);
         }
+    }
+
+    pub fn connection_state(&self) -> TelemetryConnectionState {
+        self.connection_state
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(TelemetryConnectionState::Disconnected)
     }
 
     pub fn latest(&self) -> Option<TelemetrySnapshot> {
@@ -400,134 +629,244 @@ impl Drop for TelemetryClient {
     }
 }
 
-async fn run_telemetry_loop(
-    enabled: Arc<AtomicBool>,
-    shutdown: Arc<AtomicBool>,
-    snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
-) {
-    let mut port_idx = 0usize;
-
-    while !shutdown.load(Ordering::SeqCst) {
-        if !enabled.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        }
-
-        let port = TELEMETRY_PORTS[port_idx % TELEMETRY_PORTS.len()];
-        port_idx = port_idx.wrapping_add(1);
-
-        let _ = stream_from_port(port, &enabled, &shutdown, &snapshot).await;
-
-        if !shutdown.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
+fn normalize_port(port: u16) -> u16 {
+    if port < 1024 {
+        DEFAULT_TELEMETRY_PORT
+    } else {
+        port
     }
 }
 
-async fn stream_from_port(
-    port: u16,
-    enabled: &AtomicBool,
-    shutdown: &AtomicBool,
-    snapshot: &Mutex<Option<TelemetrySnapshot>>,
-) -> Result<(), ()> {
-    let addr = format!("127.0.0.1:{port}");
-    let tcp = tokio::time::timeout(Duration::from_millis(800), TcpStream::connect(&addr))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
-    let _ = tcp.set_nodelay(true);
-
-    let (mut client, h2_conn) = h2::client::handshake(tcp).await.map_err(|_| ())?;
-    tokio::spawn(async move {
-        let _ = h2_conn.await;
-    });
-
-    let request = http::Request::builder()
-        .method(http::Method::POST)
-        .uri(format!("http://127.0.0.1:{port}{GRPC_PATH}"))
-        .header("content-type", "application/grpc")
-        .header("te", "trailers")
-        .body(())
-        .map_err(|_| ())?;
-
-    let (response_fut, mut send_stream) = client.send_request(request, false).map_err(|_| ())?;
-    let empty_frame = Bytes::from_static(&[0, 0, 0, 0, 0]);
-    send_stream.send_data(empty_frame, true).map_err(|_| ())?;
-
-    let response = tokio::time::timeout(Duration::from_secs(3), response_fut)
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
-
-    if !response.status().is_success() {
-        return Err(());
+fn set_conn_state(slot: &Mutex<TelemetryConnectionState>, state: TelemetryConnectionState) {
+    if let Ok(mut g) = slot.lock() {
+        *g = state;
     }
+}
 
-    let mut body = response.into_body();
-    let mut buf = BytesMut::with_capacity(4096);
+async fn run_telemetry_supervisor(
+    config: Arc<Mutex<ClientConfig>>,
+    config_dirty: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    connection_state: Arc<Mutex<TelemetryConnectionState>>,
+    snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
+) {
+    let mut active_task: Option<stream::GameTask> = None;
+    let mut receivers: Option<stream::Receivers> = None;
     let mut local_state = TelemetrySnapshot::default();
+    let mut contract_latch = ContractLatch::default();
+    let mut last_sequence: Option<u64> = None;
 
-    while !shutdown.load(Ordering::SeqCst) && enabled.load(Ordering::SeqCst) {
-        let next_chunk = tokio::time::timeout(Duration::from_secs(3), body.data()).await;
-        let chunk = match next_chunk {
-            Ok(Some(Ok(bytes))) => bytes,
-            _ => break,
-        };
-        let _ = body.flow_control().release_capacity(chunk.len());
-        buf.put_slice(&chunk);
-
-        while buf.len() >= 5 {
-            let compressed = buf[0];
-            let msg_len = u32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]) as usize;
-            if buf.len() < 5 + msg_len {
-                break;
+    while !shutdown.load(Ordering::SeqCst) {
+        if config_dirty.swap(false, Ordering::SeqCst) {
+            if let Some(task) = active_task.take() {
+                task.abort();
             }
-            buf.advance(5);
-            let payload = buf.split_to(msg_len);
-            if compressed == 0 {
-                if let Ok(frame) = TelemetryStreamResponse::decode(payload.as_ref()) {
-                    local_state.apply_frame(&frame);
-                    if let Ok(mut guard) = snapshot.lock() {
-                        *guard = Some(local_state.clone());
+            receivers = None;
+            local_state = TelemetrySnapshot::default();
+            contract_latch.clear();
+            last_sequence = None;
+            if let Ok(mut g) = snapshot.lock() {
+                *g = None;
+            }
+
+            let cfg = config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or(ClientConfig {
+                    enabled: false,
+                    port: DEFAULT_TELEMETRY_PORT,
+                    passphrase: None,
+                });
+
+            if !cfg.enabled {
+                set_conn_state(&connection_state, TelemetryConnectionState::Disabled);
+            } else {
+                let parsed = cfg
+                    .passphrase
+                    .as_deref()
+                    .and_then(|raw| Passphrase::parse(raw).ok().flatten());
+
+                if parsed.is_none() {
+                    set_conn_state(
+                        &connection_state,
+                        TelemetryConnectionState::MissingPassphrase,
+                    );
+                } else {
+                    set_conn_state(&connection_state, TelemetryConnectionState::Connecting);
+                    let (senders, rx) = stream::channels();
+                    let dial = stream::Dial {
+                        addr: format!("127.0.0.1:{}", cfg.port),
+                        passphrase: parsed,
+                        after_rejection: false,
+                        fast_until: None,
+                    };
+                    active_task = Some(stream::spawn(dial, senders));
+                    receivers = Some(rx);
+                }
+            }
+        }
+
+        if let Some(rx) = receivers.as_mut() {
+            let status = rx.status.borrow().clone();
+            let mapped_state = match status {
+                ConnectionStatus::Connecting => TelemetryConnectionState::Connecting,
+                ConnectionStatus::Connected => TelemetryConnectionState::Connected,
+                ConnectionStatus::Unauthenticated => TelemetryConnectionState::Unauthenticated,
+                ConnectionStatus::Disconnected { .. } | ConnectionStatus::Stale => {
+                    TelemetryConnectionState::Disconnected
+                }
+            };
+            set_conn_state(&connection_state, mapped_state);
+
+            if mapped_state != TelemetryConnectionState::Connected {
+                if let Ok(mut g) = snapshot.lock() {
+                    if g.as_ref().is_some_and(|s| !s.is_fresh()) {
+                        *g = None;
+                    }
+                }
+            }
+
+            let maybe_frame = rx.frames.borrow().clone();
+            if let Some(frame) = maybe_frame {
+                let seq = frame.header.as_ref().map(|h| h.sequence);
+                let is_new = match (seq, last_sequence) {
+                    (Some(s), Some(prev)) => s != prev,
+                    (Some(_), None) => true,
+                    (None, _) => true,
+                };
+                if is_new {
+                    last_sequence = seq;
+                    local_state.apply_frame(&frame, &mut contract_latch);
+                    if let Ok(mut g) = snapshot.lock() {
+                        *g = Some(local_state.clone());
                     }
                 }
             }
         }
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
     }
 
-    Ok(())
+    if let Some(task) = active_task.take() {
+        task.abort();
+    }
+}
+
+// --- Einmaliger Verbindungstest für das Einstellungsfenster ---
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TelemetryTestOutcome {
+    Connected { action_count: usize },
+    InvalidPassphraseFormat,
+    MissingPassphrase,
+    Unauthenticated,
+    Unreachable,
+    OtherError(String),
+}
+
+pub fn test_connection_blocking(port: u16, raw_passphrase: &str) -> TelemetryTestOutcome {
+    let parsed = match Passphrase::parse(raw_passphrase) {
+        Ok(Some(p)) => p,
+        Ok(None) => return TelemetryTestOutcome::MissingPassphrase,
+        Err(_) => return TelemetryTestOutcome::InvalidPassphraseFormat,
+    };
+
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return TelemetryTestOutcome::OtherError("Tokio Runtime konnte nicht gestartet werden.".to_string());
+    };
+
+    let addr = format!("127.0.0.1:{}", normalize_port(port));
+    rt.block_on(async move {
+        let link = match connect(&addr, Some(&parsed)).await {
+            Ok(l) => l,
+            Err(ClientError::Unauthenticated { .. }) => {
+                return TelemetryTestOutcome::Unauthenticated;
+            }
+            Err(ClientError::Connect { .. }) => {
+                return TelemetryTestOutcome::Unreachable;
+            }
+            Err(e) => {
+                return TelemetryTestOutcome::OtherError(e.to_string());
+            }
+        };
+
+        match list_triggerable_actions(&link).await {
+            Ok(actions) => TelemetryTestOutcome::Connected {
+                action_count: actions.len(),
+            },
+            Err(ClientError::Unauthenticated { .. }) => TelemetryTestOutcome::Unauthenticated,
+            Err(ClientError::Connect { .. }) => TelemetryTestOutcome::Unreachable,
+            Err(e) => TelemetryTestOutcome::OtherError(e.to_string()),
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_telemetry_mock::MockServer;
+    use sc_telemetry_proto::v1::{
+        ActorContract, ActorFrame, ActorLocation, ActorState, ActorVitals, ContractDetails,
+        ContractObjective, EventsFrame, FrameHeader, GameEvent, GameFrame, Gauge, LocationName,
+        VehicleAnnunciator, VehicleFlight, VehicleFlightState, VehicleFrame,
+        VehicleMasterModeState, VehicleQuantumTravel, VehicleShields, VehicleState,
+    };
 
-    #[test]
-    fn decodes_and_applies_actor_and_vehicle_frame() {
-        let frame = TelemetryStreamResponse {
+    fn rich_sample_frame(seq: u64) -> TelemetryStreamResponse {
+        TelemetryStreamResponse {
+            header: Some(FrameHeader {
+                sequence: seq,
+                game_time_unix_ms: 1_700_000_000_000,
+            }),
+            game: Some(GameFrame {
+                state: GameState::InGame as i32,
+                menu_open: false,
+                game_mode: "SC_Default".to_string(),
+                debug: None,
+            }),
             vehicle: Some(VehicleFrame {
                 state: Some(VehicleState {
-                    name: "AEGS_Gladius_12345".to_string(),
+                    name: "Aegis Gladius".to_string(),
                     class_name: "AEGS_Gladius".to_string(),
-                    manufacturer: "AEGS".to_string(),
-                    r#type: 1,
+                    manufacturer: "Aegis Dynamics".to_string(),
+                    r#type: VehicleType::Spaceship as i32,
+                    lights_enabled: false,
+                    doors: None,
                     annunciators: Some(VehicleAnnunciator {
-                        qdrv: 1,
                         hit: 4,
                         misl: 1,
+                        ..Default::default()
                     }),
                     flight: Some(VehicleFlight {
                         state: Some(VehicleFlightState {
                             is_landed: false,
-                            gear: Some(1),
-                            vtol: Some(1),
+                            ..Default::default()
                         }),
+                        ..Default::default()
                     }),
-                    shields: Some(VehicleShields { level: 0.72 }),
-                    health: 0.95,
+                    power: None,
+                    shields: Some(VehicleShields {
+                        level: 0.72,
+                        faces: vec![],
+                    }),
+                    health: Some(0.95),
                     master_mode: Some(VehicleMasterModeState {
-                        mode: 1,
+                        mode: VehicleMasterMode::Navigation as i32,
                         spooled: true,
+                    }),
+                    quantum_travel: Some(VehicleQuantumTravel {
+                        state: QuantumTravelState::Traveling as i32,
+                        spool_ratio: 1.0,
+                        calibration_ratio: 1.0,
+                        destination: Some(LocationName {
+                            id: "Stanton4".to_string(),
+                            display_name: "microTech".to_string(),
+                        }),
+                        eta_seconds: Some(92.0),
+                        remaining_distance_m: Some(12_400_000_000.0),
                     }),
                 }),
             }),
@@ -542,53 +881,160 @@ mod tests {
                         current: 95.0,
                         max: 100.0,
                     }),
+                    ..Default::default()
                 }),
                 state: Some(ActorState {
-                    locomotion: 3, // Seated
-                    crew_role: 1,  // Pilot
+                    locomotion: ActorLocomotionState::Seated as i32,
+                    crew_role: ActorCrewRole::Pilot as i32,
                     seat_name: "PilotSeat".to_string(),
                     uec_balance: 4_200_000,
+                    operator_mode: Some(ActorOperatorMode::QuantumNavigation as i32),
+                    location: Some(ActorLocation {
+                        hierarchy: vec![
+                            LocationName {
+                                id: "Stanton".to_string(),
+                                display_name: "Stanton".to_string(),
+                            },
+                            LocationName {
+                                id: "Crusader".to_string(),
+                                display_name: "Crusader".to_string(),
+                            },
+                            LocationName {
+                                id: "Orison".to_string(),
+                                display_name: "Orison".to_string(),
+                            },
+                        ],
+                        jurisdiction: Some(LocationName {
+                            id: "Crusader".to_string(),
+                            display_name: "Crusader".to_string(),
+                        }),
+                        armistice_zone: true,
+                    }),
+                    tracked_contract: Some(ActorContract {
+                        revision: 1,
+                        details: Some(ContractDetails {
+                            contract_id: "bounty_1".to_string(),
+                            title: "VLRT Bounty Target".to_string(),
+                            giver_name: "Bounty Hunters Guild".to_string(),
+                            current_objective: Some(ContractObjective {
+                                text: "Neutralize target near Yela".to_string(),
+                            }),
+                            objectives_completed: 1,
+                            objectives_total: 2,
+                            ends_at_unix_ms: None,
+                        }),
+                    }),
+                    crime_stat: 2,
+                    player_name: "CmdrTest".to_string(),
                 }),
                 environment: None,
             }),
-        };
+            ..Default::default()
+        }
+    }
 
-        let encoded = frame.encode_to_vec();
-        let decoded = TelemetryStreamResponse::decode(encoded.as_slice()).expect("decode works");
-
+    #[test]
+    fn applies_full_sdk_frame_and_latches_contract() {
         let mut snap = TelemetrySnapshot::default();
-        snap.apply_frame(&decoded);
+        let mut latch = ContractLatch::default();
 
+        snap.apply_frame(&rich_sample_frame(1), &mut latch);
+
+        assert_eq!(snap.game_state, GameSessionState::InGame);
+        assert_eq!(snap.player_name.as_deref(), Some("CmdrTest"));
         assert_eq!(snap.locomotion, LocomotionState::Seated);
         assert_eq!(snap.crew_role, CrewRole::Pilot);
+        assert_eq!(snap.operator_mode, OperatorMode::QuantumNavigation);
+        assert_eq!(snap.crime_stat, 2);
         assert_eq!(snap.uec_balance, Some(4_200_000));
-        let v = snap.vehicle.expect("vehicle present");
-        assert_eq!(v.class_name, "AEGS_Gladius");
+
+        let loc = snap.location.as_ref().expect("location present");
+        assert_eq!(loc.system(), Some("Stanton"));
+        assert_eq!(loc.leaf(), Some("Orison"));
+        assert!(loc.armistice_zone);
+
+        let contract = snap.contract.as_ref().expect("contract present");
+        assert_eq!(contract.title, "VLRT Bounty Target");
+        assert_eq!(contract.objectives_completed, 1);
+        assert_eq!(contract.objectives_total, 2);
+
+        let v = snap.vehicle.as_ref().expect("vehicle present");
+        assert_eq!(v.display_name, "Aegis Gladius");
         assert_eq!(v.master_mode, MasterMode::Nav);
-        assert!(v.quantum_spooled);
         assert!(v.under_fire);
         assert!(!v.missile_warning);
+        let qt = v.quantum.as_ref().expect("quantum present");
+        assert_eq!(qt.state, QuantumState::Traveling);
+        assert_eq!(qt.destination.as_deref(), Some("microTech"));
+
+        // Zweiter Frame ohne ContractDetails (nur gleiche Revision) -> Vertrag bleibt erhalten
+        let mut frame2 = rich_sample_frame(2);
+        frame2.actor.as_mut().unwrap().state.as_mut().unwrap().tracked_contract =
+            Some(ActorContract {
+                revision: 1,
+                details: None,
+            });
+        snap.apply_frame(&frame2, &mut latch);
+        assert_eq!(
+            snap.contract.as_ref().map(|c| c.title.as_str()),
+            Some("VLRT Bounty Target")
+        );
     }
 
     #[test]
     fn tracks_downed_and_respawn_events() {
         let mut snap = TelemetrySnapshot::default();
-        snap.apply_frame(&TelemetryStreamResponse {
-            vehicle: None,
-            events: Some(EventsFrame {
-                events: vec![GameEvent { r#type: 6 }], // DOWNED
-            }),
-            actor: None,
-        });
+        let mut latch = ContractLatch::default();
+
+        snap.apply_frame(
+            &TelemetryStreamResponse {
+                events: Some(EventsFrame {
+                    events: vec![GameEvent {
+                        r#type: GameEventType::ActorDowned as i32,
+                    }],
+                }),
+                ..Default::default()
+            },
+            &mut latch,
+        );
         assert!(snap.is_downed);
 
-        snap.apply_frame(&TelemetryStreamResponse {
-            vehicle: None,
-            events: Some(EventsFrame {
-                events: vec![GameEvent { r#type: 5 }], // RESPAWN
-            }),
-            actor: None,
-        });
+        snap.apply_frame(
+            &TelemetryStreamResponse {
+                events: Some(EventsFrame {
+                    events: vec![GameEvent {
+                        r#type: GameEventType::ActorRespawn as i32,
+                    }],
+                }),
+                ..Default::default()
+            },
+            &mut latch,
+        );
         assert!(!snap.is_downed);
+    }
+
+    #[tokio::test]
+    async fn mock_server_auth_and_stream_work_end_to_end() {
+        let mock = MockServer::builder()
+            .frames(vec![rich_sample_frame(1), rich_sample_frame(2)])
+            .passphrase("my-secret-passphrase")
+            .start()
+            .await;
+
+        let port = mock.addr().port();
+
+        // Falscher Passphrase -> Unauthenticated
+        let bad = tokio::task::spawn_blocking(move || test_connection_blocking(port, "wrong-pass"))
+            .await
+            .unwrap();
+        assert_eq!(bad, TelemetryTestOutcome::Unauthenticated);
+
+        // Korrekter Passphrase -> Connected
+        let good = tokio::task::spawn_blocking(move || {
+            test_connection_blocking(port, "my-secret-passphrase")
+        })
+        .await
+        .unwrap();
+        assert!(matches!(good, TelemetryTestOutcome::Connected { .. }));
     }
 }
