@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, UnknownVehicleMode};
 use crate::i18n::{Language, Strings};
 use crate::layout::{
     truncate_discord_field, LargeImageMode, LargeTextMode, LocationDetail, PresenceBlock,
@@ -729,12 +729,13 @@ fn resolve_vehicle_info(
                 return (Some(v_name), role_prefix, mfr, op_label);
             }
 
-            return (
-                ctx.log_ship.map(ToString::to_string),
-                role_prefix,
-                ctx.log_manufacturer_key.map(ToString::to_string),
-                op_label,
-            );
+            // Telemetrie meldet Seated, liefert aber keinen VehicleFrame (z. B. Bodenfahrzeuge):
+            // kein veraltetes Game.log-Schiff anzeigen, sondern konfigurierbares Verhalten nutzen.
+            let fallback_name = match config.unknown_vehicle_mode {
+                UnknownVehicleMode::Fallback => Some(tr.tel_in_vehicle.to_string()),
+                UnknownVehicleMode::Hide => None,
+            };
+            return (fallback_name, role_prefix, None, op_label);
         }
 
         if matches!(t.locomotion, LocomotionState::OnFoot | LocomotionState::Eva) {
@@ -845,6 +846,7 @@ pub fn build_preview_fixture(
         ambient_radiation: Some(0.0),
         vehicle: None,
         debug: Some(base_debug),
+        ..Default::default()
     };
 
     match scenario {
@@ -1219,5 +1221,31 @@ mod tests {
         assert_eq!(rendered.details, "Stanton");
         assert!(!rendered.details.contains("Orison"));
         assert!(!rendered.state.contains("CrimeStat"));
+    }
+
+    #[test]
+    fn seated_without_vehicle_telemetry_respects_unknown_vehicle_mode() {
+        let (state, mut snap) = build_preview_fixture(PreviewScenario::QuantumFlight, "LIVE");
+        // Log hat noch "Anvil Carrack" + "anvil", Telemetrie meldet aber Seated ohne VehicleFrame (z. B. Bodenfahrzeug)
+        snap.locomotion = LocomotionState::Seated;
+        snap.crew_role = CrewRole::Pilot;
+        snap.operator_mode = OperatorMode::Combat;
+        snap.vehicle = None;
+
+        // Standard: Neutraler Fallback, KEIN veraltetes Log-Schiff und KEIN Hersteller-Logo
+        let mut cfg = Config::default();
+        assert_eq!(cfg.unknown_vehicle_mode, UnknownVehicleMode::Fallback);
+        let r_fallback = state.render_with_telemetry(Language::De, &cfg, Some(&snap));
+        assert!(r_fallback.state.contains("Pilot: Im Fahrzeug"));
+        assert!(!r_fallback.state.contains("Carrack"));
+        assert_eq!(r_fallback.small_image, None);
+
+        // Option "Ausblenden": Fahrzeug-Block komplett weg, andere Telemetrie-Blöcke bleiben
+        cfg.unknown_vehicle_mode = UnknownVehicleMode::Hide;
+        let r_hide = state.render_with_telemetry(Language::De, &cfg, Some(&snap));
+        assert!(!r_hide.state.contains("Im Fahrzeug"));
+        assert!(!r_hide.state.contains("Carrack"));
+        assert!(r_hide.state.contains("Kampf-Modus"));
+        assert_eq!(r_hide.small_image, None);
     }
 }

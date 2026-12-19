@@ -4,6 +4,7 @@ use crate::alerts::{
 use crate::autostart;
 use crate::config::{
     discover_sc_base_dirs, resolve_config_path, resolve_writable_config_path, Config,
+    UnknownVehicleMode,
 };
 use crate::i18n::{Language, Strings};
 use crate::layout::{
@@ -541,6 +542,9 @@ fn build_ui_texts(lang: Language) -> UiTexts {
         loc_detail_label: tr.layout_loc_detail_label.into(),
         loc_short: tr.layout_loc_short.into(),
         loc_full: tr.layout_loc_full.into(),
+        unknown_vehicle_label: tr.layout_unknown_vehicle_label.into(),
+        unknown_vehicle_fallback: tr.layout_unknown_vehicle_fallback.into(),
+        unknown_vehicle_hide: tr.layout_unknown_vehicle_hide.into(),
         large_img_label: tr.layout_large_img_label.into(),
         large_txt_label: tr.layout_large_txt_label.into(),
         small_img_label: tr.layout_small_img_label.into(),
@@ -992,6 +996,10 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         LocationDetail::Short => 0,
         LocationDetail::Full => 1,
     });
+    win.set_unknown_vehicle_index(match st.config.unknown_vehicle_mode {
+        UnknownVehicleMode::Fallback => 0,
+        UnknownVehicleMode::Hide => 1,
+    });
 
     win.set_large_img_options(to_string_model([
         tr.layout_large_img_sc,
@@ -1352,6 +1360,13 @@ pub fn run_settings_window() -> bool {
             LocationDetail::Short
         };
         st.config.layout.mark_custom();
+    });
+    bind!(on_select_unknown_vehicle_mode, |st, _w, idx| {
+        st.config.unknown_vehicle_mode = if idx == 1 {
+            UnknownVehicleMode::Hide
+        } else {
+            UnknownVehicleMode::Fallback
+        };
     });
     bind!(on_select_large_img, |st, _w, idx| {
         st.config.layout.large_image = if idx == 1 {

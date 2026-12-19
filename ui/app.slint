@@ -175,6 +175,7 @@ export component SettingsWindow inherits Window {
     in property <[BlockItem]> hidden-blocks;
     in property <int> separator-index; // 0=•, 1=|, 2=—, 3=/
     in property <int> location-detail-index; // 0=Short, 1=Full
+    in property <int> unknown-vehicle-index; // 0=Fallback, 1=Hide
     in property <[string]> large-img-options;
     in-out property <int> large-img-index;
     in property <[string]> large-txt-options;
@@ -241,6 +242,7 @@ export component SettingsWindow inherits Window {
     callback move-block-slot(int, int); // block_id, target_slot (0=Details, 1=State, 2=Hidden)
     callback select-separator(int);
     callback select-location-detail(int);
+    callback select-unknown-vehicle-mode(int);
     callback select-large-img(int);
     callback select-large-txt(int);
     callback select-small-img(int);
@@ -570,6 +572,22 @@ export component SettingsWindow inherits Window {
                                     spacing: 6px;
                                     ChoicePill { label: root.tr.loc-short; selected: root.location-detail-index == 0; clicked => { root.select-location-detail(0); } }
                                     ChoicePill { label: root.tr.loc-full; selected: root.location-detail-index == 1; clicked => { root.select-location-detail(1); } }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 12px;
+                                Text {
+                                    text: root.tr.unknown-vehicle-label;
+                                    font-size: 13px;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    ChoicePill { label: root.tr.unknown-vehicle-fallback; selected: root.unknown-vehicle-index == 0; clicked => { root.select-unknown-vehicle-mode(0); } }
+                                    ChoicePill { label: root.tr.unknown-vehicle-hide; selected: root.unknown-vehicle-index == 1; clicked => { root.select-unknown-vehicle-mode(1); } }
                                 }
                             }
 

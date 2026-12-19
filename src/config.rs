@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 
 const ENV_DIRS: &[&str] = &["LIVE", "PTU", "EPTU", "TECH-PREVIEW"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownVehicleMode {
+    #[default]
+    Fallback,
+    Hide,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     #[serde(default = "default_discord_app_id")]
@@ -38,6 +46,8 @@ pub struct Config {
     pub show_region_or_shard: bool,
     #[serde(default = "default_true")]
     pub show_eva_and_on_foot: bool,
+    #[serde(default)]
+    pub unknown_vehicle_mode: UnknownVehicleMode,
     #[serde(default = "default_true")]
     pub show_crew_role: bool,
     #[serde(default = "default_true")]
@@ -118,6 +128,7 @@ impl Default for Config {
             show_location: true,
             show_region_or_shard: true,
             show_eva_and_on_foot: true,
+            unknown_vehicle_mode: UnknownVehicleMode::Fallback,
             show_crew_role: true,
             show_operator_mode: true,
             show_flight_details: true,
@@ -312,6 +323,7 @@ mod tests {
             show_location: false,
             show_region_or_shard: false,
             show_eva_and_on_foot: false,
+            unknown_vehicle_mode: UnknownVehicleMode::Hide,
             show_crew_role: false,
             show_operator_mode: false,
             show_flight_details: false,
@@ -342,6 +354,7 @@ mod tests {
         assert!(loaded.show_crime_stat);
         assert!(loaded.show_debug_perf);
         assert_eq!(loaded.layout.preset, LayoutPreset::Custom);
+        assert_eq!(loaded.unknown_vehicle_mode, UnknownVehicleMode::Hide);
     }
 
     #[test]
@@ -366,5 +379,6 @@ mod tests {
         assert!(!loaded.show_contract);
         assert!(!loaded.show_crime_stat);
         assert_eq!(loaded.layout.preset, LayoutPreset::Standard);
+        assert_eq!(loaded.unknown_vehicle_mode, UnknownVehicleMode::Fallback);
     }
 }

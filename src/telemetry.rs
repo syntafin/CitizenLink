@@ -1,15 +1,17 @@
 use sc_telemetry_client::{
-    connect, list_triggerable_actions, stream, ClientError, ConnectionStatus, ContractLatch,
-    Passphrase,
+    connect, list_triggerable_actions, retry_delay, service_client, ClientError, ContractLatch,
+    Passphrase, BACKOFF_MIN,
 };
 use sc_telemetry_proto::v1::{
     game_event::GameEventType, ActorCrewRole, ActorLocomotionState, ActorOperatorMode, GameState,
-    QuantumTravelState, TelemetryStreamResponse, VehicleMasterMode, VehicleType,
+    QuantumTravelState, TelemetryStreamRequest, TelemetryStreamResponse, VehicleMasterMode,
+    VehicleType,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 pub const DEFAULT_TELEMETRY_PORT: u16 = 2942;
 const STALE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -197,6 +199,8 @@ pub struct TelemetrySnapshot {
     pub uec_balance: Option<i64>,
     pub is_downed: bool,
     pub vital_state: ActorVitalState,
+    pub(crate) downed_since: Option<Instant>,
+    pub(crate) downed_saw_low_hp: bool,
     pub low_health: bool,
     pub low_oxygen: bool,
     pub breathable_atmosphere: bool,
@@ -223,6 +227,8 @@ impl Default for TelemetrySnapshot {
             uec_balance: None,
             is_downed: false,
             vital_state: ActorVitalState::Alive,
+            downed_since: None,
+            downed_saw_low_hp: false,
             low_health: false,
             low_oxygen: false,
             breathable_atmosphere: true,
@@ -281,20 +287,30 @@ impl TelemetrySnapshot {
             });
         }
 
+        let mut saw_downed_or_dead_event = false;
         if let Some(events_frame) = &frame.events {
             for ev in &events_frame.events {
                 match GameEventType::try_from(ev.r#type).ok() {
                     Some(GameEventType::ActorDowned) => {
                         self.is_downed = true;
                         self.vital_state = ActorVitalState::Incapacitated;
+                        self.downed_since = Some(Instant::now());
+                        self.downed_saw_low_hp = false;
+                        saw_downed_or_dead_event = true;
                     }
                     Some(GameEventType::ActorDead) => {
                         self.is_downed = true;
                         self.vital_state = ActorVitalState::Dead;
+                        self.downed_since = Some(Instant::now());
+                        self.downed_saw_low_hp = false;
+                        saw_downed_or_dead_event = true;
                     }
                     Some(GameEventType::ActorSpawn | GameEventType::ActorRespawn) => {
                         self.is_downed = false;
                         self.vital_state = ActorVitalState::Alive;
+                        self.downed_since = None;
+                        self.downed_saw_low_hp = false;
+                        saw_downed_or_dead_event = false;
                     }
                     _ => {}
                 }
@@ -387,10 +403,31 @@ impl TelemetrySnapshot {
                         let ratio = hp.current / hp.max;
                         self.low_health = ratio <= 0.25;
                         if hp.current <= 0.0 {
-                            self.is_downed = true;
-                        } else if ratio > 0.5 && self.is_downed {
-                            self.is_downed = false;
-                            self.vital_state = ActorVitalState::Alive;
+                            if self.game_state == GameSessionState::InGame {
+                                self.is_downed = true;
+                                if self.vital_state == ActorVitalState::Alive {
+                                    self.vital_state = ActorVitalState::Incapacitated;
+                                    self.downed_since = Some(Instant::now());
+                                }
+                            }
+                            if self.is_downed {
+                                self.downed_saw_low_hp = true;
+                            }
+                        } else {
+                            if self.is_downed && ratio <= 0.25 {
+                                self.downed_saw_low_hp = true;
+                            }
+                            let revive_allowed = !saw_downed_or_dead_event
+                                && (self.downed_saw_low_hp
+                                    || self
+                                        .downed_since
+                                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(3)));
+                            if ratio > 0.5 && self.is_downed && revive_allowed {
+                                self.is_downed = false;
+                                self.vital_state = ActorVitalState::Alive;
+                                self.downed_since = None;
+                                self.downed_saw_low_hp = false;
+                            }
                         }
                     }
                 }
@@ -446,87 +483,87 @@ impl TelemetrySnapshot {
             });
 
         if self.locomotion == LocomotionState::Seated {
-            if let Some(v_frame) = &frame.vehicle {
-                if let Some(vs) = &v_frame.state {
-                    let is_landed = vs
-                        .flight
-                        .as_ref()
-                        .and_then(|f| f.state.as_ref())
-                        .map(|s| s.is_landed)
-                        .unwrap_or(false);
+            if let Some(vs) = frame.vehicle.as_ref().and_then(|v| v.state.as_ref()) {
+                let is_landed = vs
+                    .flight
+                    .as_ref()
+                    .and_then(|f| f.state.as_ref())
+                    .map(|s| s.is_landed)
+                    .unwrap_or(false);
 
-                    let (master_mode, quantum_spooled) = vs
-                        .master_mode
-                        .as_ref()
-                        .map(|mm| {
-                            let mode = match VehicleMasterMode::try_from(mm.mode).ok() {
-                                Some(VehicleMasterMode::Navigation) => MasterMode::Nav,
-                                Some(VehicleMasterMode::Scm) => MasterMode::Scm,
-                                Some(VehicleMasterMode::Stealth) => MasterMode::Stealth,
-                                _ => MasterMode::Unknown,
-                            };
-                            (mode, mm.spooled)
-                        })
-                        .unwrap_or((MasterMode::Unknown, false));
-
-                    let (under_fire, missile_warning) = vs
-                        .annunciators
-                        .as_ref()
-                        .map(|a| (a.hit >= 3, a.misl >= 3))
-                        .unwrap_or((false, false));
-
-                    let kind = match VehicleType::try_from(vs.r#type).ok() {
-                        Some(VehicleType::Spaceship) => VehicleKind::Spaceship,
-                        Some(VehicleType::Ground) => VehicleKind::Ground,
-                        Some(VehicleType::Gravlev) => VehicleKind::Gravlev,
-                        Some(VehicleType::Boat) => VehicleKind::Boat,
-                        _ => VehicleKind::Unknown,
-                    };
-
-                    let quantum = vs.quantum_travel.as_ref().map(|qt| {
-                        let q_state = match QuantumTravelState::try_from(qt.state).ok() {
-                            Some(QuantumTravelState::Off) => QuantumState::Off,
-                            Some(QuantumTravelState::Idle) => QuantumState::Idle,
-                            Some(QuantumTravelState::Aligning) => QuantumState::Aligning,
-                            Some(QuantumTravelState::Traveling) => QuantumState::Traveling,
-                            Some(QuantumTravelState::Cooldown) => QuantumState::Cooldown,
-                            _ => QuantumState::Unknown,
+                let (master_mode, quantum_spooled) = vs
+                    .master_mode
+                    .as_ref()
+                    .map(|mm| {
+                        let mode = match VehicleMasterMode::try_from(mm.mode).ok() {
+                            Some(VehicleMasterMode::Navigation) => MasterMode::Nav,
+                            Some(VehicleMasterMode::Scm) => MasterMode::Scm,
+                            Some(VehicleMasterMode::Stealth) => MasterMode::Stealth,
+                            _ => MasterMode::Unknown,
                         };
-                        let destination = qt
-                            .destination
-                            .as_ref()
-                            .map(|d| {
-                                let disp = d.display_name.trim();
-                                if disp.is_empty() {
-                                    d.id.trim().to_string()
-                                } else {
-                                    disp.to_string()
-                                }
-                            })
-                            .filter(|s| !s.is_empty());
-                        QuantumTelemetry {
-                            state: q_state,
-                            destination,
-                            eta_seconds: qt.eta_seconds.filter(|s| *s >= 0.0),
-                            remaining_distance_m: qt.remaining_distance_m.filter(|d| *d >= 0.0),
-                        }
-                    });
+                        (mode, mm.spooled)
+                    })
+                    .unwrap_or((MasterMode::Unknown, false));
 
-                    self.vehicle = Some(VehicleTelemetry {
-                        display_name: vs.name.trim().to_string(),
-                        class_name: vs.class_name.trim().to_string(),
-                        manufacturer: vs.manufacturer.trim().to_string(),
-                        kind,
-                        is_landed,
-                        master_mode,
-                        quantum_spooled,
-                        quantum,
-                        health: vs.health,
-                        shields_level: vs.shields.as_ref().map(|s| s.level),
-                        under_fire,
-                        missile_warning,
-                    });
-                }
+                let (under_fire, missile_warning) = vs
+                    .annunciators
+                    .as_ref()
+                    .map(|a| (a.hit >= 3, a.misl >= 3))
+                    .unwrap_or((false, false));
+
+                let kind = match VehicleType::try_from(vs.r#type).ok() {
+                    Some(VehicleType::Spaceship) => VehicleKind::Spaceship,
+                    Some(VehicleType::Ground) => VehicleKind::Ground,
+                    Some(VehicleType::Gravlev) => VehicleKind::Gravlev,
+                    Some(VehicleType::Boat) => VehicleKind::Boat,
+                    _ => VehicleKind::Unknown,
+                };
+
+                let quantum = vs.quantum_travel.as_ref().map(|qt| {
+                    let q_state = match QuantumTravelState::try_from(qt.state).ok() {
+                        Some(QuantumTravelState::Off) => QuantumState::Off,
+                        Some(QuantumTravelState::Idle) => QuantumState::Idle,
+                        Some(QuantumTravelState::Aligning) => QuantumState::Aligning,
+                        Some(QuantumTravelState::Traveling) => QuantumState::Traveling,
+                        Some(QuantumTravelState::Cooldown) => QuantumState::Cooldown,
+                        _ => QuantumState::Unknown,
+                    };
+                    let destination = qt
+                        .destination
+                        .as_ref()
+                        .map(|d| {
+                            let disp = d.display_name.trim();
+                            if disp.is_empty() {
+                                d.id.trim().to_string()
+                            } else {
+                                disp.to_string()
+                            }
+                        })
+                        .filter(|s| !s.is_empty());
+                    QuantumTelemetry {
+                        state: q_state,
+                        destination,
+                        eta_seconds: qt.eta_seconds.filter(|s| *s >= 0.0),
+                        remaining_distance_m: qt.remaining_distance_m.filter(|d| *d >= 0.0),
+                    }
+                });
+
+                self.vehicle = Some(VehicleTelemetry {
+                    display_name: vs.name.trim().to_string(),
+                    class_name: vs.class_name.trim().to_string(),
+                    manufacturer: vs.manufacturer.trim().to_string(),
+                    kind,
+                    is_landed,
+                    master_mode,
+                    quantum_spooled,
+                    quantum,
+                    health: vs.health,
+                    shields_level: vs.shields.as_ref().map(|s| s.level),
+                    under_fire,
+                    missile_warning,
+                });
+            } else {
+                self.vehicle = None;
             }
         } else {
             self.vehicle = None;
@@ -547,6 +584,7 @@ pub struct TelemetryClient {
     config: Arc<Mutex<ClientConfig>>,
     config_dirty: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
+    wake: Arc<Notify>,
     connection_state: Arc<Mutex<TelemetryConnectionState>>,
     snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
     handle: Option<JoinHandle<()>>,
@@ -569,12 +607,14 @@ impl TelemetryClient {
         }));
         let config_dirty = Arc::new(AtomicBool::new(true));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(Notify::new());
         let connection_state = Arc::new(Mutex::new(initial_state));
         let snapshot = Arc::new(Mutex::new(None));
 
         let c_config = Arc::clone(&config);
         let c_dirty = Arc::clone(&config_dirty);
         let c_shutdown = Arc::clone(&shutdown);
+        let c_wake = Arc::clone(&wake);
         let c_conn_state = Arc::clone(&connection_state);
         let c_snapshot = Arc::clone(&snapshot);
 
@@ -589,6 +629,7 @@ impl TelemetryClient {
                 c_config,
                 c_dirty,
                 c_shutdown,
+                c_wake,
                 c_conn_state,
                 c_snapshot,
             ));
@@ -598,6 +639,7 @@ impl TelemetryClient {
             config,
             config_dirty,
             shutdown,
+            wake,
             connection_state,
             snapshot,
             handle: Some(handle),
@@ -610,10 +652,12 @@ impl TelemetryClient {
             port: normalize_port(port),
             passphrase,
         };
+        let mut changed = false;
         if let Ok(mut guard) = self.config.lock() {
             if *guard != next {
                 *guard = next;
                 self.config_dirty.store(true, Ordering::SeqCst);
+                changed = true;
             }
         }
         if !enabled {
@@ -621,6 +665,9 @@ impl TelemetryClient {
                 *guard = None;
             }
             set_conn_state(&self.connection_state, TelemetryConnectionState::Disabled);
+        }
+        if changed {
+            self.wake.notify_one();
         }
     }
 
@@ -640,6 +687,7 @@ impl TelemetryClient {
 impl Drop for TelemetryClient {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -660,112 +708,224 @@ fn set_conn_state(slot: &Mutex<TelemetryConnectionState>, state: TelemetryConnec
     }
 }
 
-async fn run_telemetry_supervisor(
-    config: Arc<Mutex<ClientConfig>>,
-    config_dirty: Arc<AtomicBool>,
-    shutdown: Arc<AtomicBool>,
-    connection_state: Arc<Mutex<TelemetryConnectionState>>,
-    snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
-) {
-    let mut active_task: Option<stream::GameTask> = None;
-    let mut receivers: Option<stream::Receivers> = None;
+enum SessionOutcome {
+    Interrupted,
+    Unauthenticated,
+    Ended,
+}
+
+async fn run_lossless_session(
+    addr: &str,
+    passphrase: &Passphrase,
+    config_dirty: &AtomicBool,
+    shutdown: &AtomicBool,
+    wake: &Notify,
+    connection_state: &Mutex<TelemetryConnectionState>,
+    snapshot: &Mutex<Option<TelemetrySnapshot>>,
+) -> SessionOutcome {
+    let link = tokio::select! {
+        biased;
+        _ = wake.notified() => {
+            if shutdown.load(Ordering::SeqCst) || config_dirty.load(Ordering::SeqCst) {
+                return SessionOutcome::Interrupted;
+            }
+            match connect(addr, Some(passphrase)).await {
+                Ok(l) => l,
+                Err(ClientError::Unauthenticated) => return SessionOutcome::Unauthenticated,
+                Err(_) => return SessionOutcome::Ended,
+            }
+        }
+        res = connect(addr, Some(passphrase)) => match res {
+            Ok(l) => l,
+            Err(ClientError::Unauthenticated) => return SessionOutcome::Unauthenticated,
+            Err(_) => return SessionOutcome::Ended,
+        }
+    };
+
+    let probe = tokio::select! {
+        biased;
+        _ = wake.notified() => {
+            if shutdown.load(Ordering::SeqCst) || config_dirty.load(Ordering::SeqCst) {
+                return SessionOutcome::Interrupted;
+            }
+            list_triggerable_actions(&link).await
+        }
+        res = list_triggerable_actions(&link) => res,
+    };
+
+    match probe {
+        Ok(_) => {}
+        Err(ClientError::Unauthenticated) => return SessionOutcome::Unauthenticated,
+        Err(_) => return SessionOutcome::Ended,
+    }
+
+    let mut client = service_client(&link);
+    let stream_res = tokio::select! {
+        biased;
+        _ = wake.notified() => {
+            if shutdown.load(Ordering::SeqCst) || config_dirty.load(Ordering::SeqCst) {
+                return SessionOutcome::Interrupted;
+            }
+            client.telemetry_stream(TelemetryStreamRequest {}).await
+        }
+        res = client.telemetry_stream(TelemetryStreamRequest {}) => res,
+    };
+
+    let mut grpc_stream = match stream_res {
+        Ok(resp) => resp.into_inner(),
+        Err(status) => {
+            return match ClientError::from(status) {
+                ClientError::Unauthenticated => SessionOutcome::Unauthenticated,
+                _ => SessionOutcome::Ended,
+            };
+        }
+    };
+
+    set_conn_state(connection_state, TelemetryConnectionState::Connected);
+
     let mut local_state = TelemetrySnapshot::default();
     let mut contract_latch = ContractLatch::default();
     let mut last_sequence: Option<u64> = None;
 
-    while !shutdown.load(Ordering::SeqCst) {
-        if config_dirty.swap(false, Ordering::SeqCst) {
-            if let Some(task) = active_task.take() {
-                task.abort();
-            }
-            receivers = None;
-            local_state = TelemetrySnapshot::default();
-            contract_latch.clear();
-            last_sequence = None;
-            if let Ok(mut g) = snapshot.lock() {
-                *g = None;
-            }
-
-            let cfg = config
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or(ClientConfig {
-                    enabled: false,
-                    port: DEFAULT_TELEMETRY_PORT,
-                    passphrase: None,
-                });
-
-            if !cfg.enabled {
-                set_conn_state(&connection_state, TelemetryConnectionState::Disabled);
-            } else {
-                let parsed = cfg
-                    .passphrase
-                    .as_deref()
-                    .and_then(|raw| Passphrase::parse(raw).ok().flatten());
-
-                if parsed.is_none() {
-                    set_conn_state(
-                        &connection_state,
-                        TelemetryConnectionState::MissingPassphrase,
-                    );
-                } else {
-                    set_conn_state(&connection_state, TelemetryConnectionState::Connecting);
-                    let (senders, rx) = stream::channels();
-                    let dial = stream::Dial {
-                        addr: format!("127.0.0.1:{}", cfg.port),
-                        passphrase: parsed,
-                        after_rejection: false,
-                        fast_until: None,
-                    };
-                    active_task = Some(stream::spawn(dial, senders));
-                    receivers = Some(rx);
-                }
-            }
+    // Verlustfreie Verarbeitung jedes einzelnen gRPC-Frames (kein watch-Channel-Overwrite)
+    loop {
+        if shutdown.load(Ordering::SeqCst) || config_dirty.load(Ordering::SeqCst) {
+            return SessionOutcome::Interrupted;
         }
 
-        if let Some(rx) = receivers.as_mut() {
-            let status = rx.status.borrow().clone();
-            let mapped_state = match status {
-                ConnectionStatus::Connecting => TelemetryConnectionState::Connecting,
-                ConnectionStatus::Connected => TelemetryConnectionState::Connected,
-                ConnectionStatus::Unauthenticated => TelemetryConnectionState::Unauthenticated,
-                ConnectionStatus::Disconnected { .. } | ConnectionStatus::Stale => {
-                    TelemetryConnectionState::Disconnected
-                }
-            };
-            set_conn_state(&connection_state, mapped_state);
-
-            if mapped_state != TelemetryConnectionState::Connected {
-                if let Ok(mut g) = snapshot.lock() {
-                    if g.as_ref().is_some_and(|s| !s.is_fresh()) {
-                        *g = None;
-                    }
+        tokio::select! {
+            biased;
+            _ = wake.notified() => {
+                if shutdown.load(Ordering::SeqCst) || config_dirty.load(Ordering::SeqCst) {
+                    return SessionOutcome::Interrupted;
                 }
             }
-
-            let maybe_frame = rx.frames.borrow().clone();
-            if let Some(frame) = maybe_frame {
-                let seq = frame.header.as_ref().map(|h| h.sequence);
-                let is_new = match (seq, last_sequence) {
-                    (Some(s), Some(prev)) => s != prev,
-                    (Some(_), None) => true,
-                    (None, _) => true,
-                };
-                if is_new {
-                    last_sequence = seq;
-                    local_state.apply_frame(&frame, &mut contract_latch);
-                    if let Ok(mut g) = snapshot.lock() {
-                        *g = Some(local_state.clone());
+            msg = grpc_stream.message() => {
+                match msg {
+                    Ok(Some(frame)) => {
+                        let seq = frame.header.as_ref().map(|h| h.sequence);
+                        let is_new = match (seq, last_sequence) {
+                            (Some(s), Some(prev)) => s != prev,
+                            _ => true,
+                        };
+                        if is_new {
+                            last_sequence = seq;
+                            local_state.apply_frame(&frame, &mut contract_latch);
+                        } else {
+                            local_state.updated_at = Instant::now();
+                        }
+                        if let Ok(mut g) = snapshot.lock() {
+                            *g = Some(local_state.clone());
+                        }
+                    }
+                    Ok(None) => return SessionOutcome::Ended,
+                    Err(status) => {
+                        return match ClientError::from(status) {
+                            ClientError::Unauthenticated => SessionOutcome::Unauthenticated,
+                            _ => SessionOutcome::Ended,
+                        };
                     }
                 }
             }
         }
-
-        tokio::time::sleep(Duration::from_millis(120)).await;
     }
+}
 
-    if let Some(task) = active_task.take() {
-        task.abort();
+async fn run_telemetry_supervisor(
+    config: Arc<Mutex<ClientConfig>>,
+    config_dirty: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+    connection_state: Arc<Mutex<TelemetryConnectionState>>,
+    snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
+) {
+    while !shutdown.load(Ordering::SeqCst) {
+        config_dirty.store(false, Ordering::SeqCst);
+        if let Ok(mut g) = snapshot.lock() {
+            *g = None;
+        }
+
+        let cfg = config
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(ClientConfig {
+                enabled: false,
+                port: DEFAULT_TELEMETRY_PORT,
+                passphrase: None,
+            });
+
+        if !cfg.enabled {
+            set_conn_state(&connection_state, TelemetryConnectionState::Disabled);
+            while !shutdown.load(Ordering::SeqCst) && !config_dirty.load(Ordering::SeqCst) {
+                wake.notified().await;
+            }
+            continue;
+        }
+
+        let Some(parsed) = cfg
+            .passphrase
+            .as_deref()
+            .and_then(|raw| Passphrase::parse(raw).ok().flatten())
+        else {
+            set_conn_state(
+                &connection_state,
+                TelemetryConnectionState::MissingPassphrase,
+            );
+            while !shutdown.load(Ordering::SeqCst) && !config_dirty.load(Ordering::SeqCst) {
+                wake.notified().await;
+            }
+            continue;
+        };
+
+        let addr = format!("127.0.0.1:{}", cfg.port);
+        let mut attempt: u32 = 0;
+
+        while !shutdown.load(Ordering::SeqCst) && !config_dirty.load(Ordering::SeqCst) {
+            set_conn_state(&connection_state, TelemetryConnectionState::Connecting);
+            let started = Instant::now();
+
+            match run_lossless_session(
+                &addr,
+                &parsed,
+                &config_dirty,
+                &shutdown,
+                &wake,
+                &connection_state,
+                &snapshot,
+            )
+            .await
+            {
+                SessionOutcome::Interrupted => break,
+                SessionOutcome::Unauthenticated => {
+                    set_conn_state(&connection_state, TelemetryConnectionState::Unauthenticated);
+                    // Bei abgelehnter Passphrase nicht weiter pollen, bis neu konfiguriert wird
+                    while !shutdown.load(Ordering::SeqCst) && !config_dirty.load(Ordering::SeqCst) {
+                        wake.notified().await;
+                    }
+                    break;
+                }
+                SessionOutcome::Ended => {
+                    set_conn_state(&connection_state, TelemetryConnectionState::Disconnected);
+                    if let Ok(mut g) = snapshot.lock() {
+                        if g.as_ref().is_some_and(|s| !s.is_fresh()) {
+                            *g = None;
+                        }
+                    }
+                }
+            }
+
+            if started.elapsed() >= BACKOFF_MIN {
+                attempt = 0;
+            }
+            let delay = retry_delay(attempt, tokio::time::Instant::now(), None);
+            attempt = attempt.saturating_add(1);
+
+            tokio::select! {
+                biased;
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep(delay) => {}
+            }
+        }
     }
 }
 
@@ -1053,5 +1213,166 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(good, TelemetryTestOutcome::Connected { .. }));
+    }
+
+    #[test]
+    fn actor_downed_not_cleared_by_same_frame_high_hp_and_recovers_on_revive() {
+        let mut snap = TelemetrySnapshot::default();
+        let mut latch = ContractLatch::default();
+
+        // ActorDowned trifft ein, waehrend HP im selben Frame noch > 50% ist
+        let mut downed_frame = rich_sample_frame(1);
+        downed_frame.events = Some(EventsFrame {
+            events: vec![GameEvent {
+                r#type: GameEventType::ActorDowned as i32,
+            }],
+        });
+        snap.apply_frame(&downed_frame, &mut latch);
+        assert!(snap.is_downed);
+        assert_eq!(snap.vital_state, ActorVitalState::Incapacitated);
+
+        // Naechster Frame sofort danach (noch < 3s, HP noch nicht auf 0 aktualisiert)
+        snap.apply_frame(&rich_sample_frame(2), &mut latch);
+        assert!(snap.is_downed);
+        assert_eq!(snap.vital_state, ActorVitalState::Incapacitated);
+
+        // HP faellt auf 0
+        let mut zero_hp = rich_sample_frame(3);
+        zero_hp.actor.as_mut().unwrap().vitals.as_mut().unwrap().health = Some(Gauge {
+            current: 0.0,
+            max: 100.0,
+        });
+        snap.apply_frame(&zero_hp, &mut latch);
+        assert!(snap.is_downed);
+        assert_eq!(snap.vital_state, ActorVitalState::Incapacitated);
+
+        // Medic belebt wieder -> HP steigt > 50% -> Alive
+        snap.apply_frame(&rich_sample_frame(4), &mut latch);
+        assert!(!snap.is_downed);
+        assert_eq!(snap.vital_state, ActorVitalState::Alive);
+    }
+
+    #[test]
+    fn zero_hp_fallback_sets_incapacitated_only_in_game_and_preserves_dead() {
+        let mut snap = TelemetrySnapshot::default();
+        let mut latch = ContractLatch::default();
+
+        // Im Hauptmenue (FrontEnd) darf HP=0 keinen Downed-State setzen
+        let mut frontend_zero = rich_sample_frame(1);
+        frontend_zero.game.as_mut().unwrap().state = GameState::FrontEnd as i32;
+        frontend_zero
+            .actor
+            .as_mut()
+            .unwrap()
+            .vitals
+            .as_mut()
+            .unwrap()
+            .health = Some(Gauge {
+            current: 0.0,
+            max: 100.0,
+        });
+        snap.apply_frame(&frontend_zero, &mut latch);
+        assert!(!snap.is_downed);
+        assert_eq!(snap.vital_state, ActorVitalState::Alive);
+
+        // InGame mit HP=0 ohne ActorDowned-Event -> Fallback auf Incapacitated
+        let mut ingame_zero = rich_sample_frame(2);
+        ingame_zero
+            .actor
+            .as_mut()
+            .unwrap()
+            .vitals
+            .as_mut()
+            .unwrap()
+            .health = Some(Gauge {
+            current: 0.0,
+            max: 100.0,
+        });
+        snap.apply_frame(&ingame_zero, &mut latch);
+        assert!(snap.is_downed);
+        assert_eq!(snap.vital_state, ActorVitalState::Incapacitated);
+
+        // ActorDead + HP=0 im selben Frame bleibt Dead (nicht Incapacitated)
+        let mut dead_frame = ingame_zero.clone();
+        dead_frame.header.as_mut().unwrap().sequence = 3;
+        dead_frame.events = Some(EventsFrame {
+            events: vec![GameEvent {
+                r#type: GameEventType::ActorDead as i32,
+            }],
+        });
+        snap.apply_frame(&dead_frame, &mut latch);
+        assert!(snap.is_downed);
+        assert_eq!(snap.vital_state, ActorVitalState::Dead);
+    }
+
+    #[tokio::test]
+    async fn lossless_stream_captures_single_frame_actor_downed_in_burst() {
+        let mut downed_frame = rich_sample_frame(2);
+        downed_frame.events = Some(EventsFrame {
+            events: vec![GameEvent {
+                r#type: GameEventType::ActorDowned as i32,
+            }],
+        });
+        downed_frame
+            .actor
+            .as_mut()
+            .unwrap()
+            .vitals
+            .as_mut()
+            .unwrap()
+            .health = Some(Gauge {
+            current: 0.0,
+            max: 100.0,
+        });
+
+        // Mehrere Frames unmittelbar nach dem einmaligen ActorDowned-Event ohne Events
+        let mut after_1 = rich_sample_frame(3);
+        after_1.actor.as_mut().unwrap().vitals.as_mut().unwrap().health = Some(Gauge {
+            current: 10.0,
+            max: 100.0,
+        });
+        let mut after_2 = rich_sample_frame(4);
+        after_2.actor.as_mut().unwrap().vitals.as_mut().unwrap().health = Some(Gauge {
+            current: 10.0,
+            max: 100.0,
+        });
+        let mut after_3 = rich_sample_frame(5);
+        after_3.actor.as_mut().unwrap().vitals.as_mut().unwrap().health = Some(Gauge {
+            current: 10.0,
+            max: 100.0,
+        });
+
+        let mock = MockServer::builder()
+            .frames(vec![
+                rich_sample_frame(1),
+                downed_frame,
+                after_1,
+                after_2,
+                after_3,
+            ])
+            .passphrase("burst-passphrase")
+            .start()
+            .await;
+
+        let port = mock.addr().port();
+        let client = TelemetryClient::start(true, port, Some("burst-passphrase".to_string()));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut observed_incap = false;
+        while Instant::now() < deadline {
+            if let Some(snap) = client.latest() {
+                if snap.vital_state == ActorVitalState::Incapacitated && snap.is_downed {
+                    observed_incap = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        drop(client);
+        assert!(
+            observed_incap,
+            "ActorDowned-Event darf bei schnellem Frame-Burst nicht verloren gehen"
+        );
     }
 }
