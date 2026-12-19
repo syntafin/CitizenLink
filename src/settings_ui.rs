@@ -6,18 +6,23 @@ use crate::blueprints::{
     self, BlueprintEndpoint, BlueprintEndpointKind, BlueprintEvent, BlueprintHistoryStore,
 };
 use crate::config::{
-    discover_sc_base_dirs, resolve_config_path, resolve_writable_config_path, Config,
-    UnknownVehicleMode,
+    discover_sc_base_dirs, is_presence_paused, resolve_config_path, resolve_writable_config_path,
+    set_presence_paused, Config, UnknownVehicleMode,
 };
 use crate::i18n::{Language, Strings};
 use crate::layout::{
     BlockSlot, LargeImageMode, LargeTextMode, LayoutPreset, LocationDetail, PresenceBlock,
     SeparatorStyle, SmallImageMode, SmallTextMode, TimerMode, DISCORD_FIELD_MAX_CHARS,
 };
+use crate::log_watcher::LogWatcher;
+use crate::parser::apply_log_line;
 use crate::secret_store;
-use crate::state::{build_preview_fixture, PresenceState, PreviewScenario, RenderedPresence};
+use crate::state::{
+    build_preview_fixture, GameMode, PresenceState, PreviewScenario, RenderedPresence,
+};
 use crate::telemetry::{
-    test_connection_blocking, TelemetryClient, TelemetryConnectionState, TelemetryTestOutcome,
+    test_connection_blocking, ActorVitalState, CrewRole, GameSessionState, LocomotionState,
+    OperatorMode, QuantumState, TelemetryClient, TelemetryConnectionState, TelemetryTestOutcome,
 };
 use crate::telemetry_setup::{self, TelemetrySetupStatus};
 use crate::wizard;
@@ -139,6 +144,10 @@ struct SettingsState {
     bp_selected_endpoint_idx: i32,
     bp_ep_test_status: Arc<Mutex<Option<(String, bool)>>>,
     bp_refresh_tick: u32,
+
+    // Dashboard Live-Log-Fallback
+    log_watcher: LogWatcher,
+    log_state: PresenceState,
 }
 
 impl SettingsState {
@@ -171,6 +180,17 @@ impl SettingsState {
         } else {
             0
         };
+        let mut log_watcher = LogWatcher::new();
+        let mut log_state = PresenceState::default();
+        if !onboarding {
+            let (lines, reset) = log_watcher.poll(&config);
+            if reset {
+                log_state.reset();
+            }
+            for line in &lines {
+                apply_log_line(&mut log_state, line);
+            }
+        }
 
         Self {
             config,
@@ -201,6 +221,8 @@ impl SettingsState {
             bp_selected_endpoint_idx,
             bp_ep_test_status: Arc::new(Mutex::new(None)),
             bp_refresh_tick: 0,
+            log_watcher,
+            log_state,
         }
     }
 
@@ -208,18 +230,37 @@ impl SettingsState {
         Language::from_config_str(&self.config.language)
     }
 
+    fn poll_live_log(&mut self) {
+        let (lines, reset) = self.log_watcher.poll(&self.config);
+        if reset {
+            self.log_state.reset();
+        }
+        for line in &lines {
+            apply_log_line(&mut self.log_state, line);
+        }
+    }
+
     fn build_live_preview(&self, lang: Language) -> (RenderedPresence, bool) {
         if self.use_live_preview && self.config.use_telemetry {
             if let Some(live_snap) = self.live_telemetry.latest() {
-                let mut state = PresenceState::default();
-                if !self.config.preferred_env.trim().is_empty() {
-                    state.env = Some(self.config.preferred_env.trim().to_string());
-                } else {
-                    state.env = Some("LIVE".to_string());
+                let mut state = self.log_state.clone();
+                if state.env.is_none() {
+                    if !self.config.preferred_env.trim().is_empty() {
+                        state.env = Some(self.config.preferred_env.trim().to_string());
+                    } else {
+                        state.env = Some("LIVE".to_string());
+                    }
                 }
                 let rendered = state.render_with_telemetry(lang, &self.config, Some(&live_snap));
                 return (rendered, true);
             }
+        }
+        if self.use_live_preview
+            && self.log_watcher.current_path().is_some()
+            && !matches!(self.log_state.mode, GameMode::Startup)
+        {
+            let rendered = self.log_state.render_with_telemetry(lang, &self.config, None);
+            return (rendered, true);
         }
 
         let (state, snap) = build_preview_fixture(self.preview_scenario, &self.config.preferred_env);
@@ -532,8 +573,26 @@ fn build_ui_texts(lang: Language) -> UiTexts {
     };
 
     UiTexts {
-        window_title: tr.settings_window_title.into(),
+        window_title: "CitizenLink".into(),
         onboarding_title: tr.onboarding_title.into(),
+        nav_section_main: match lang {
+            Language::De => "ÜBERSICHT",
+            Language::Fr => "APERÇU",
+            Language::En => "OVERVIEW",
+        }
+        .into(),
+        nav_section_settings: match lang {
+            Language::De => "EINSTELLUNGEN",
+            Language::Fr => "PARAMÈTRES",
+            Language::En => "SETTINGS",
+        }
+        .into(),
+        nav_dashboard: match lang {
+            Language::De => "Dashboard",
+            Language::Fr => "Tableau de bord",
+            Language::En => "Dashboard",
+        }
+        .into(),
         nav_layout: tr.settings_tab_layout.into(),
         nav_telemetry: tr.settings_tab_telemetry.into(),
         nav_privacy: tr.settings_tab_privacy.into(),
@@ -964,6 +1023,109 @@ fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "Send Test Blueprint",
         }
         .into(),
+        dash_title: "Dashboard".into(),
+        dash_subtitle: match lang {
+            Language::De => "Live-Status, Telemetrie und aktuelle Nachrichten",
+            Language::Fr => "Statut en direct, télémétrie et messages récents",
+            Language::En => "Live status, telemetry, and recent messages",
+        }
+        .into(),
+        dash_rpc_active: match lang {
+            Language::De => "Discord aktiv",
+            Language::Fr => "Discord actif",
+            Language::En => "Discord Active",
+        }
+        .into(),
+        dash_rpc_paused: match lang {
+            Language::De => "Discord pausiert",
+            Language::Fr => "Discord en pause",
+            Language::En => "Discord Paused",
+        }
+        .into(),
+        dash_btn_pause: match lang {
+            Language::De => "Pausieren",
+            Language::Fr => "Mettre en pause",
+            Language::En => "Pause",
+        }
+        .into(),
+        dash_btn_resume: match lang {
+            Language::De => "Fortsetzen",
+            Language::Fr => "Reprendre",
+            Language::En => "Resume",
+        }
+        .into(),
+        dash_card_loc_title: match lang {
+            Language::De => "Ort & Sitzung",
+            Language::Fr => "Position & Session",
+            Language::En => "Location & Session",
+        }
+        .into(),
+        dash_label_mode: match lang {
+            Language::De => "Spielmodus",
+            Language::Fr => "Mode de jeu",
+            Language::En => "Game Mode",
+        }
+        .into(),
+        dash_label_location: match lang {
+            Language::De => "System & Ort",
+            Language::Fr => "Système & Lieu",
+            Language::En => "System & Location",
+        }
+        .into(),
+        dash_label_server: match lang {
+            Language::De => "Server / Region",
+            Language::Fr => "Serveur / Région",
+            Language::En => "Server / Region",
+        }
+        .into(),
+        dash_card_ship_title: match lang {
+            Language::De => "Schiff & Status",
+            Language::Fr => "Vaisseau & Statut",
+            Language::En => "Ship & Status",
+        }
+        .into(),
+        dash_label_ship: match lang {
+            Language::De => "Schiff / Fahrzeug",
+            Language::Fr => "Vaisseau / Véhicule",
+            Language::En => "Ship / Vehicle",
+        }
+        .into(),
+        dash_label_activity: match lang {
+            Language::De => "Aktivität / Rolle",
+            Language::Fr => "Activité / Rôle",
+            Language::En => "Activity / Role",
+        }
+        .into(),
+        dash_label_status: match lang {
+            Language::De => "Telemetrie-Details",
+            Language::Fr => "Détails télémétrie",
+            Language::En => "Telemetry Details",
+        }
+        .into(),
+        dash_card_discord_title: match lang {
+            Language::De => "Aktive Discord Rich Presence",
+            Language::Fr => "Discord Rich Presence active",
+            Language::En => "Active Discord Rich Presence",
+        }
+        .into(),
+        dash_card_bp_title: match lang {
+            Language::De => "Neueste Blueprints",
+            Language::Fr => "Derniers plans reçus",
+            Language::En => "Recent Blueprints",
+        }
+        .into(),
+        dash_btn_all_bp: match lang {
+            Language::De => "Alle anzeigen →",
+            Language::Fr => "Tout voir →",
+            Language::En => "View All →",
+        }
+        .into(),
+        dash_bp_empty: match lang {
+            Language::De => "Noch keine Blueprints empfangen. Neue Drops erscheinen automatisch hier.",
+            Language::Fr => "Aucun plan reçu pour l'instant. Les nouveaux apparaîtront ici.",
+            Language::En => "No blueprints received yet. New drops will appear here automatically.",
+        }
+        .into(),
     }
 }
 
@@ -1365,7 +1527,9 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         })
         .collect();
     let bp_count = bp_items.len();
+    let recent_bp_items: Vec<BlueprintHistoryItem> = bp_items.iter().take(3).cloned().collect();
     win.set_bp_history(ModelRc::new(VecModel::from(bp_items)));
+    win.set_dash_recent_blueprints(ModelRc::new(VecModel::from(recent_bp_items)));
     win.set_bp_count_label(
         if bp_count == 0 {
             String::new()
@@ -1474,6 +1638,215 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
     win.set_sc_dirs(to_string_model(st.config.sc_base_dirs.iter().map(String::as_str)));
     win.set_require_running_process(st.config.require_running_process);
     win.set_autostart_enabled(st.autostart_enabled);
+
+    // Dashboard Live-Status
+    let live_snap = if st.config.use_telemetry {
+        st.live_telemetry.latest()
+    } else {
+        None
+    };
+    let pilot_name = live_snap
+        .as_ref()
+        .and_then(|s| s.player_name.as_deref())
+        .or(st.log_state.player_name.as_deref());
+    let env_label = st.log_state.env.as_deref().or_else(|| {
+        let p = st.config.preferred_env.trim();
+        if p.is_empty() { None } else { Some(p) }
+    });
+    let pilot_headline = match (pilot_name, env_label) {
+        (Some(p), Some(e)) => format!("{p} • {e}"),
+        (Some(p), None) => p.to_string(),
+        (None, Some(e)) => format!("CitizenLink • {e}"),
+        (None, None) => "CitizenLink Dashboard".to_string(),
+    };
+    win.set_dash_presence_active(!is_presence_paused());
+    win.set_dash_pilot_headline(pilot_headline.into());
+
+    let dash_mode = if let Some(ref snap) = live_snap {
+        match snap.game_state {
+            GameSessionState::FrontEnd => match lang {
+                Language::De => "Hauptmenü".to_string(),
+                Language::Fr => "Menu principal".to_string(),
+                Language::En => "Main Menu".to_string(),
+            },
+            GameSessionState::Loading => match lang {
+                Language::De => "Lädt...".to_string(),
+                Language::Fr => "Chargement...".to_string(),
+                Language::En => "Loading...".to_string(),
+            },
+            GameSessionState::InGame => {
+                if snap.game_mode.as_deref().is_some_and(|m| m.starts_with("EA_")) {
+                    "Arena Commander".to_string()
+                } else {
+                    "Persistent Universe".to_string()
+                }
+            }
+            GameSessionState::Unknown => "Star Citizen".to_string(),
+        }
+    } else {
+        match &st.log_state.mode {
+            GameMode::Startup => match lang {
+                Language::De => "Warte auf Star Citizen".to_string(),
+                Language::Fr => "En attente de Star Citizen".to_string(),
+                Language::En => "Waiting for Star Citizen".to_string(),
+            },
+            GameMode::MainMenu => match lang {
+                Language::De => "Hauptmenü".to_string(),
+                Language::Fr => "Menu principal".to_string(),
+                Language::En => "Main Menu".to_string(),
+            },
+            GameMode::Loading { target } => format!("{} {target}", tr.loading_prefix.trim()),
+            GameMode::PersistentUniverse { .. } => "Persistent Universe".to_string(),
+            GameMode::ArenaCommander { mode, map, .. } => format!("Arena Commander ({mode} • {map})"),
+        }
+    };
+    win.set_dash_mode_text(dash_mode.into());
+
+    let dash_location = live_snap
+        .as_ref()
+        .and_then(|s| s.location.as_ref().map(|l| l.full_path()))
+        .filter(|s| !s.is_empty())
+        .or_else(|| match &st.log_state.mode {
+            GameMode::PersistentUniverse {
+                system,
+                location,
+                jurisdiction,
+                ..
+            } => {
+                let mut parts = Vec::new();
+                if let Some(sys) = system {
+                    parts.push(sys.clone());
+                }
+                if let Some(loc) = location.as_ref().or(jurisdiction.as_ref()) {
+                    if !parts.iter().any(|p| p.eq_ignore_ascii_case(loc)) {
+                        parts.push(loc.clone());
+                    }
+                }
+                if parts.is_empty() { None } else { Some(parts.join(" • ")) }
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "–".to_string());
+    win.set_dash_location_text(dash_location.into());
+
+    let (log_region, log_shard) = match &st.log_state.mode {
+        GameMode::PersistentUniverse { region, shard, .. } => (region.as_deref(), shard.as_deref()),
+        _ => (
+            st.log_state.pending_pu_region.as_deref(),
+            st.log_state.pending_pu_shard.as_deref(),
+        ),
+    };
+    let tel_shard = live_snap.as_ref().and_then(|s| {
+        s.debug
+            .as_ref()
+            .and_then(|d| d.shard_name.as_deref().or(d.shard_id.as_deref()))
+    });
+    let eff_shard = tel_shard.or(log_shard);
+    let dash_server = match (env_label, log_region, eff_shard) {
+        (Some(e), Some(r), Some(s)) => format!("{e} • {r} ({s})"),
+        (Some(e), Some(r), None) => format!("{e} • {r}"),
+        (Some(e), None, Some(s)) => format!("{e} ({s})"),
+        (None, Some(r), Some(s)) => format!("{r} ({s})"),
+        (Some(e), None, None) => e.to_string(),
+        (None, Some(r), None) => r.to_string(),
+        (None, None, Some(s)) => s.to_string(),
+        (None, None, None) => "–".to_string(),
+    };
+    win.set_dash_server_text(dash_server.into());
+
+    let dash_ship = if let Some(ref snap) = live_snap {
+        if let Some(ref v) = snap.vehicle {
+            v.display_name.clone()
+        } else {
+            match snap.locomotion {
+                LocomotionState::OnFoot => tr.tel_on_foot.to_string(),
+                LocomotionState::Eva => tr.tel_eva.to_string(),
+                _ => "–".to_string(),
+            }
+        }
+    } else {
+        match &st.log_state.mode {
+            GameMode::PersistentUniverse { ship: Some(s), .. }
+            | GameMode::ArenaCommander { ship: Some(s), .. } => s.clone(),
+            _ => "–".to_string(),
+        }
+    };
+    win.set_dash_ship_text(dash_ship.into());
+
+    let dash_activity = if let Some(ref snap) = live_snap {
+        let mut parts = Vec::new();
+        match snap.crew_role {
+            CrewRole::Pilot => parts.push(tr.tel_role_pilot.trim_end_matches(": ").to_string()),
+            CrewRole::Gunner => parts.push(tr.tel_role_gunner.trim_end_matches(": ").to_string()),
+            CrewRole::Crew => parts.push(tr.tel_role_crew.trim_end_matches(": ").to_string()),
+            CrewRole::Unknown => {}
+        }
+        match snap.operator_mode {
+            OperatorMode::Mining => parts.push(tr.tel_op_mining.to_string()),
+            OperatorMode::Salvage => parts.push(tr.tel_op_salvage.to_string()),
+            OperatorMode::Scanning => parts.push(tr.tel_op_scanning.to_string()),
+            OperatorMode::Turret => parts.push(tr.tel_op_turret.to_string()),
+            OperatorMode::Missile => parts.push(tr.tel_op_missile.to_string()),
+            OperatorMode::Refuel => parts.push(tr.tel_op_refuel.to_string()),
+            OperatorMode::Combat => parts.push(tr.tel_op_combat.to_string()),
+            _ => {}
+        }
+        if let Some(ref v) = snap.vehicle {
+            if let Some(ref q) = v.quantum {
+                match q.state {
+                    QuantumState::Traveling => parts.push(tr.tel_quantum_traveling.to_string()),
+                    QuantumState::Aligning => parts.push(tr.tel_quantum_aligning.to_string()),
+                    _ => {}
+                }
+            } else if v.is_landed {
+                parts.push(tr.tel_landed.to_string());
+            }
+        }
+        if parts.is_empty() {
+            "–".to_string()
+        } else {
+            parts.join(" • ")
+        }
+    } else {
+        match &st.log_state.mode {
+            GameMode::PersistentUniverse {
+                quantum_status: Some(q),
+                ..
+            } => q.clone(),
+            GameMode::PersistentUniverse {
+                hangar_state: Some(h),
+                ..
+            } => h.clone(),
+            _ => "–".to_string(),
+        }
+    };
+    win.set_dash_activity_text(dash_activity.into());
+
+    let dash_extra = if let Some(ref snap) = live_snap {
+        let mut extras = Vec::new();
+        if snap.vital_state == ActorVitalState::Incapacitated || snap.is_downed {
+            extras.push(tr.tel_downed.to_string());
+        }
+        if snap.crime_stat > 0 {
+            extras.push(format!("{} {}", tr.tel_crimestat_prefix, snap.crime_stat));
+        }
+        if let Some(ref d) = snap.debug {
+            if let Some(sfps) = d.server_fps {
+                extras.push(format!("SFPS {sfps:.0}"));
+            }
+            if let Some(ping) = d.ping_ms {
+                extras.push(format!("{ping:.0} ms"));
+            }
+        }
+        if extras.is_empty() {
+            "–".to_string()
+        } else {
+            extras.join(" • ")
+        }
+    } else {
+        "–".to_string()
+    };
+    win.set_dash_status_extra(dash_extra.into());
 }
 
 fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCache) {
@@ -2026,6 +2399,10 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             });
         }
     });
+    bind!(on_toggle_presence_paused, |_st, _w| {
+        let next_paused = !is_presence_paused();
+        set_presence_paused(next_paused);
+    });
 
     bind!(on_select_language, |st, _w, idx| {
         st.config.language = match idx {
@@ -2124,8 +2501,12 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                 {
                     let mut st_mut = st_rc.borrow_mut();
                     st_mut.bp_refresh_tick = st_mut.bp_refresh_tick.wrapping_add(1);
-                    if w.get_active_tab() == 5 && st_mut.bp_refresh_tick % 5 == 0 {
+                    let tab = w.get_active_tab();
+                    if (tab == 5 || tab == 6) && st_mut.bp_refresh_tick % 5 == 0 {
                         st_mut.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+                        if tab == 6 {
+                            st_mut.poll_live_log();
+                        }
                     }
                 }
                 let st = st_rc.borrow();

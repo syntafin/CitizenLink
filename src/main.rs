@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -120,7 +120,10 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 discord = DiscordClient::new(config.discord_app_id.clone());
             }
 
-            let is_active = w_active.load(Ordering::SeqCst);
+            let is_active = w_active.load(Ordering::SeqCst) && !config::is_presence_paused();
+            if is_active != was_active {
+                let _ = proxy.send_event(AppEvent::PresenceActiveChanged(is_active));
+            }
             if !is_active {
                 if was_active {
                     discord.clear();
@@ -241,6 +244,7 @@ struct TrayApp {
     last_telemetry_state: TelemetryConnectionState,
     toggle_item: MenuItem,
     reload_item: MenuItem,
+    open_dashboard_item: MenuItem,
     settings_item: MenuItem,
     blueprints_item: MenuItem,
     pick_dir_item: MenuItem,
@@ -268,6 +272,8 @@ struct TrayApp {
 #[derive(Debug, Clone)]
 enum AppEvent {
     Menu(MenuEvent),
+    OpenDashboard,
+    PresenceActiveChanged(bool),
     SettingsSaved,
     TelemetryStateChanged(TelemetryConnectionState),
     PlayerDowned(DownedContext),
@@ -294,6 +300,7 @@ impl TrayApp {
         let telemetry_status_item = MenuItem::new(tr.tray_telemetry_log_fallback, false, None);
         let toggle_item = MenuItem::new(tr.tray_stop, true, None);
         let reload_item = MenuItem::new(tr.tray_reload, true, None);
+        let open_dashboard_item = MenuItem::new(tr.tray_open_dashboard, true, None);
         let settings_item = MenuItem::new(tr.tray_settings, true, None);
         let blueprints_item = MenuItem::new(tr.tray_blueprints, true, None);
         let pick_dir_item = MenuItem::new(tr.tray_pick_dir, true, None);
@@ -341,11 +348,13 @@ impl TrayApp {
             &status_item,
             &telemetry_status_item,
             &PredefinedMenuItem::separator(),
+            &open_dashboard_item,
+            &blueprints_item,
+            &settings_item,
+            &PredefinedMenuItem::separator(),
             &toggle_item,
             &reload_item,
             &PredefinedMenuItem::separator(),
-            &settings_item,
-            &blueprints_item,
             &pick_dir_item,
             &env_submenu,
             &require_process_item,
@@ -374,6 +383,7 @@ impl TrayApp {
             last_telemetry_state: TelemetryConnectionState::Disconnected,
             toggle_item,
             reload_item,
+            open_dashboard_item,
             settings_item,
             blueprints_item,
             pick_dir_item,
@@ -427,6 +437,7 @@ impl TrayApp {
         self.toggle_item
             .set_text(if is_active { tr.tray_stop } else { tr.tray_start });
         self.reload_item.set_text(tr.tray_reload);
+        self.open_dashboard_item.set_text(tr.tray_open_dashboard);
         self.settings_item.set_text(tr.tray_settings);
         self.blueprints_item.set_text(tr.tray_blueprints);
         self.pick_dir_item.set_text(tr.tray_pick_dir);
@@ -493,6 +504,26 @@ impl TrayApp {
                 .spawn();
         }
     }
+
+    fn spawn_ui_window(&self, arg: &'static str) {
+        if self.settings_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let settings_open = Arc::clone(&self.settings_open);
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            if let Ok(exe) = env::current_exe() {
+                if let Ok(mut child) = Command::new(exe).arg(arg).spawn() {
+                    if let Ok(status) = child.wait() {
+                        if status.success() {
+                            let _ = proxy.send_event(AppEvent::SettingsSaved);
+                        }
+                    }
+                }
+            }
+            settings_open.store(false, Ordering::SeqCst);
+        });
+    }
 }
 
 impl ApplicationHandler<AppEvent> for TrayApp {
@@ -505,6 +536,21 @@ impl ApplicationHandler<AppEvent> for TrayApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, app_event: AppEvent) {
         let event = match app_event {
             AppEvent::Menu(ev) => ev,
+            AppEvent::OpenDashboard => {
+                self.spawn_ui_window("--dashboard");
+                return;
+            }
+            AppEvent::PresenceActiveChanged(is_active) => {
+                let tr = self.lang.strings();
+                self.toggle_item
+                    .set_text(if is_active { tr.tray_stop } else { tr.tray_start });
+                self.status_item.set_text(format!(
+                    "CitizenLink v{} • {}",
+                    updater::CURRENT_VERSION,
+                    if is_active { tr.tray_active } else { tr.tray_paused }
+                ));
+                return;
+            }
             AppEvent::SettingsSaved => {
                 self.refresh_tray_from_config();
                 if let Some(worker) = &self.worker {
@@ -543,9 +589,10 @@ impl ApplicationHandler<AppEvent> for TrayApp {
         let tr = self.lang.strings();
         if event.id == self.toggle_item.id() {
             if let Some(worker) = &self.worker {
-                let prev = worker.active.load(Ordering::SeqCst);
+                let prev = worker.active.load(Ordering::SeqCst) && !config::is_presence_paused();
                 let next = !prev;
                 worker.active.store(next, Ordering::SeqCst);
+                config::set_presence_paused(!next);
                 if next {
                     self.toggle_item.set_text(tr.tray_stop);
                     self.status_item.set_text(format!(
@@ -566,29 +613,12 @@ impl ApplicationHandler<AppEvent> for TrayApp {
             if let Some(worker) = &self.worker {
                 worker.reload.store(true, Ordering::SeqCst);
             }
-        } else if event.id == self.settings_item.id() || event.id == self.blueprints_item.id() {
-            if self.settings_open.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            let arg = if event.id == self.blueprints_item.id() {
-                "--blueprints"
-            } else {
-                "--settings"
-            };
-            let settings_open = Arc::clone(&self.settings_open);
-            let proxy = self.proxy.clone();
-            thread::spawn(move || {
-                if let Ok(exe) = env::current_exe() {
-                    if let Ok(mut child) = Command::new(exe).arg(arg).spawn() {
-                        if let Ok(status) = child.wait() {
-                            if status.success() {
-                                let _ = proxy.send_event(AppEvent::SettingsSaved);
-                            }
-                        }
-                    }
-                }
-                settings_open.store(false, Ordering::SeqCst);
-            });
+        } else if event.id == self.open_dashboard_item.id() {
+            self.spawn_ui_window("--dashboard");
+        } else if event.id == self.settings_item.id() {
+            self.spawn_ui_window("--settings");
+        } else if event.id == self.blueprints_item.id() {
+            self.spawn_ui_window("--blueprints");
         } else if event.id == self.pick_dir_item.id() {
             if let Some(picked) = wizard::pick_folder(tr.wizard_folder_picker_title) {
                 let normalized = wizard::normalize_sc_base_dir(&picked);
@@ -735,6 +765,10 @@ fn main() {
         run_dry_run();
         return;
     }
+    if args.iter().any(|a| a == "--dashboard") {
+        let saved = settings_ui::run_settings_window_on_tab(6);
+        std::process::exit(if saved { 0 } else { 2 });
+    }
     if args.iter().any(|a| a == "--settings") {
         let saved = settings_ui::run_settings_window();
         std::process::exit(if saved { 0 } else { 2 });
@@ -787,6 +821,8 @@ fn main() {
         initial_config = Config::load(&resolve_config_path());
     }
 
+    config::set_presence_paused(false);
+
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .expect("EventLoop konnte nicht erstellt werden");
@@ -794,6 +830,17 @@ fn main() {
     let menu_proxy = proxy.clone();
     MenuEvent::set_event_handler(Some(move |event| {
         let _ = menu_proxy.send_event(AppEvent::Menu(event));
+    }));
+    let tray_proxy = proxy.clone();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let _ = tray_proxy.send_event(AppEvent::OpenDashboard);
+        }
     }));
 
     let mut app = TrayApp::new(&initial_config, write_path, proxy);

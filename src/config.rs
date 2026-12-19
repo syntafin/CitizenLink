@@ -232,6 +232,30 @@ pub fn appdata_dir() -> Option<PathBuf> {
         .map(|dir| PathBuf::from(dir).join(APPDATA_DIR_NAME))
 }
 
+pub fn presence_paused_flag_path() -> PathBuf {
+    appdata_dir()
+        .map(|dir| dir.join("presence_paused"))
+        .unwrap_or_else(|| PathBuf::from("presence_paused"))
+}
+
+pub fn is_presence_paused() -> bool {
+    presence_paused_flag_path().exists()
+}
+
+pub fn set_presence_paused(paused: bool) {
+    let path = presence_paused_flag_path();
+    if paused {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let _ = fs::write(path, b"1");
+    } else if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
 pub fn legacy_appdata_dir() -> Option<PathBuf> {
     env::var_os("APPDATA")
         .filter(|dir| !dir.is_empty())
