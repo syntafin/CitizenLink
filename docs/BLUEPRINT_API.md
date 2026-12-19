@@ -117,7 +117,7 @@ Für Endpunkte vom Typ **Discord Webhook** sendet CitizenLink ein fertiges Disco
 ```json
 {
   "username": "CitizenLink",
-  "avatar_url": "https://raw.githubusercontent.com/syntafin/StarCitizen-RPC/main/images/app_icon.png",
+  "avatar_url": "https://raw.githubusercontent.com/syntafin/CitizenLink/main/images/app_icon.png",
   "content": "<@&123456789012345678>",
   "embeds": [
     {
