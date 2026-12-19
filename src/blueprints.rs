@@ -14,7 +14,7 @@ use std::time::Duration;
 const HISTORY_FILE_NAME: &str = "blueprints.json";
 const MAX_HISTORY_ENTRIES: usize = 500;
 const DISCORD_WEBHOOK_AVATAR_URL: &str =
-    "https://raw.githubusercontent.com/syntafin/CitizenLink/main/images/app_icon.png";
+    "https://raw.githubusercontent.com/syntafin/StarCitizen-RPC/main/images/app_icon.png";
 
 // --- Konfiguration & Endpunkt-Typen ---
 

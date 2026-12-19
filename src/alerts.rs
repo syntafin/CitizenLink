@@ -869,7 +869,7 @@ pub fn build_discord_embed_payload(
     }
 
     const DISCORD_WEBHOOK_AVATAR_URL: &str =
-        "https://raw.githubusercontent.com/syntafin/CitizenLink/main/images/app_icon.png";
+        "https://raw.githubusercontent.com/syntafin/StarCitizen-RPC/main/images/app_icon.png";
 
     let mut body = serde_json::json!({
         "username": "CitizenLink",
