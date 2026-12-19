@@ -1,29 +1,116 @@
-# Star Citizen Presence
+<div align="center">
+  <img src="images/app_icon.png" alt="Star Citizen Presence Logo" width="120" height="120" />
 
-A Windows system tray application written in Rust that reads Star Citizen's `Game.log` and updates your Discord Rich Presence in real time.
+  <h1>Star Citizen Presence</h1>
+
+  <p>
+    A lightweight Windows system tray application written in Rust that reads Star Citizen's
+    <code>Game.log</code> and official local telemetry to update your Discord Rich Presence in real time.
+  </p>
+
+  <p>
+    <a href="https://github.com/syntafin/StarCitizen-RPC/releases/latest">
+      <img src="https://img.shields.io/github/v/release/syntafin/StarCitizen-RPC?style=flat-square&label=Release&color=4fc3f7" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/syntafin/StarCitizen-RPC/releases">
+      <img src="https://img.shields.io/github/downloads/syntafin/StarCitizen-RPC/total?style=flat-square&label=Downloads&color=22a559" alt="Total Downloads" />
+    </a>
+    <img src="https://img.shields.io/badge/Platform-Windows%20x64-5c6bc0?style=flat-square" alt="Platform: Windows x64" />
+    <img src="https://img.shields.io/badge/Star%20Citizen%20SDK-5.0.4-38bdf8?style=flat-square" alt="Star Citizen SDK 5.0.4" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/github/license/syntafin/StarCitizen-RPC?style=flat-square&color=181a20" alt="License: GPLv3" />
+    </a>
+  </p>
+
+  <p>
+    <a href="#installation">Installation</a> &middot;
+    <a href="#features">Features</a> &middot;
+    <a href="#live-telemetry-setup">Live Telemetry</a> &middot;
+    <a href="#downed-alerts-sos">Downed Alerts (SOS)</a> &middot;
+    <a href="#configuration">Configuration</a> &middot;
+    <a href="#development">Development</a>
+  </p>
+</div>
+
+---
+
+## Overview
+
+Star Citizen Presence runs quietly in your Windows system tray and keeps your Discord status synced with what you are doing in the verse. It works out of the box by tailing `Game.log`, and can optionally connect to CIG's official local `GameTelemetryService` (`127.0.0.1:2942`) for live flight, contract, combat, and medical data. Whenever telemetry is turned off or unavailable, the app automatically falls back to `Game.log`.
+
+### Data Sources at a Glance
+
+| Capability | `Game.log` (Default) | Official CIG Live Telemetry |
+| :--- | :---: | :---: |
+| Game mode (Startup, Main Menu, Loading, PU, Arena Commander) | Yes | Yes |
+| Player name, system, region, shard, and environment (`LIVE` / `PTU` / `EPTU` / `TECH-PREVIEW`) | Yes | Yes |
+| Current ship and manufacturer icon (16 ship manufacturers included) | Yes | Yes |
+| Location, jurisdiction, armistice, hangar, and Quantum Travel status | Yes | Yes (full hierarchy + QT destination & ETA) |
+| Operator Mode (Mining, Salvage, Scanning, Turret, Refuel) & Flight Mode | No | Yes |
+| Crew role, tracked contract & objective progress, CrimeStat | No | Yes |
+| Vitals, environment, combat status, optional aUEC balance & server FPS/ping | No | Yes |
+| Automatic Downed Alerts (SOS) on `Incapacitated` | No | Yes |
 
 ## Features
 
-- **Log-based state tracking:** Parses `Game.log` for game mode (Startup, Main Menu, Loading, Persistent Universe, Arena Commander), player name, system, shard, region, location, jurisdiction, armistice/hangar/quantum status, and current ship with manufacturer icons.
-- **Official CIG Star Citizen SDK Telemetry (`sc-telemetry-client` / `sc-telemetry-proto`):** Connects to Star Citizen's official local `GameTelemetryService` (`127.0.0.1:2942`) using your in-game **Game Telemetry Passphrase** (stored encrypted via Windows DPAPI). Enriches Discord Rich Presence with live location hierarchy, Quantum Travel destination & ETA, Operator Mode (Mining, Salvage, Scanning, Turret, Refuel), tracked contract & progress, CrimeStat, crew role, flight mode, downed/combat alerts, vitals, environment, optional aUEC balance, and optional server FPS/ping — falling back seamlessly to `Game.log` whenever telemetry is disabled or unavailable.
-- **Customizable Presence Layout & Live Preview (`Slint` Fluent UI):** Choose from built-in presets (*Standard*, *Compact*, *Detailed Pilot*, *Streamer / Privacy*) or freely arrange which data blocks appear on Line 1 (`details`) and Line 2 (`state`), pick separators (`•`, `|`, `—`, `/`), icons, hover texts, and timer mode — with an interactive Discord card live preview (supporting both preset scenarios and live in-game data) and multi-language support (DE / EN / FR).
-- **Automatic Downed Alerts (SOS):** Detects via live telemetry when your character becomes incapacitated (`Incapacitated`) and opens an always-on-top distress popup with pre-filled location, server/shard, CrimeStat, environment, and contract info. Send alerts to **Discord Webhooks**, **Custom HTTP / Org APIs** (JSON webhook schema documented in [docs/ALERT_API.md](docs/ALERT_API.md)), or **Web Portals** (e.g. Medrunners, copying a formatted summary to your clipboard and opening the portal). Optionally auto-resolves active alerts when you die or get revived. Webhook URLs and auth tokens are stored encrypted via Windows DPAPI.
-- **Multi-environment support:** Searches configured base directories for `LIVE`, `PTU`, `EPTU`, and `TECH-PREVIEW`, or locks to a specific environment via `preferred_env`.
-- **Process check:** Automatically clears Discord Rich Presence when `StarCitizen.exe` is not running (configurable via `require_running_process`).
-- **System tray integration:** Runs in the Windows tray with live telemetry status and controls to pause/resume, open the Settings UI, pick the Star Citizen folder, switch the preferred environment (`Auto`, `LIVE`, `PTU`, `EPTU`, `TECH-PREVIEW`), toggle the running-process check and Windows autostart, open `config.toml`, re-run the onboarding wizard, check for updates, and quit.
-- **First-Run Onboarding:** Automatically scans drives for Star Citizen installations on first launch (or with `--setup` / `--onboarding`), lets you pick folders via the native Windows dialog, guides you through live telemetry setup, and lets you choose your initial presence layout.
-- **Built-in auto-updater:** Checks GitHub Releases 5 seconds after startup and every 6 hours thereafter, replacing the executable in place when a newer release is available.
+### Customizable Discord Presence & Fluent UI
+Built with [Slint](https://slint.dev) (`fluent-dark`), the settings window lets you pick from four built-in layout presets (*Standard*, *Compact*, *Detailed Pilot*, *Streamer / Privacy*) or compose your own Line 1 (`details`) and Line 2 (`state`) from modular data blocks. You can choose separators, icons, hover texts, and timer modes, preview changes on an interactive Discord card (using either sample scenarios or live in-game data), and switch the UI and Discord output between German (`de`), English (`en`), and French (`fr`).
+
+### Automatic Downed Alerts (SOS)
+When live telemetry reports that your character is `Incapacitated`, the app opens an always-on-top distress popup pre-filled with your location hierarchy, shard, CrimeStat, environment, and active contract. From there you can dispatch a rescue request to:
+- **Discord Webhooks** with structured embeds
+- **Custom HTTP / Org APIs** using the documented JSON schema in [docs/ALERT_API.md](docs/ALERT_API.md)
+- **Web Portals** (such as Medrunners), copying a formatted summary to your clipboard and opening the portal
+
+Active alerts can auto-resolve when you are revived or respawn.
+
+### System Tray, Multi-Environment & Auto-Updater
+- Automatically detects `LIVE`, `PTU`, `EPTU`, and `TECH-PREVIEW` folders across configured base directories, or locks to one environment via `preferred_env`.
+- Clears Discord Rich Presence automatically when `StarCitizen.exe` is not running (toggleable via `require_running_process`).
+- Scans drives during the First-Run Onboarding wizard, lets you pick folders via the native Windows dialog, guides you through telemetry setup, and manages Windows autostart (`HKCU\...\Run`).
+- Checks GitHub Releases 5 seconds after startup and every 6 hours after that, updating the binary in place when a new release is available.
+
+### Local Privacy & Security
+All granular privacy toggles (location, region/shard, CrimeStat, contracts, vitals, aUEC balance, debug performance) are configurable in the Settings UI. Sensitive credentials, including your Star Citizen Telemetry Passphrase and Downed Alert webhook URLs or authorization headers, are encrypted locally using Windows DPAPI and are never written in plain text to `config.toml`.
 
 ## Installation
 
 Download the latest release from [GitHub Releases](https://github.com/syntafin/StarCitizen-RPC/releases):
 
-- **`StarCitizenPresence-Setup.exe`**: Windows installer (installs to `%LOCALAPPDATA%\Programs\StarCitizenPresence` with an optional Windows autostart task).
-- **`star-citizen-presence.exe`**: Standalone portable binary. Place `config.toml` in the same folder if you want custom settings.
+| Package | Description |
+| :--- | :--- |
+| **`StarCitizenPresence-Setup.exe`** | Multi-language Windows installer (EN / DE / FR). Installs to `%LOCALAPPDATA%\Programs\StarCitizenPresence` with an optional Windows autostart entry. |
+| **`star-citizen-presence.exe`** | Standalone portable executable. Place a `config.toml` next to it if you want custom settings. |
+
+On first launch, the onboarding wizard scans your drives for Star Citizen installations, helps you enable live telemetry if desired, and lets you select your starting presence layout.
+
+## Live Telemetry Setup
+
+Enabling CIG's local gRPC telemetry stream is optional and takes about a minute:
+
+1. In Star Citizen, open **Options > Comms, FOIP, VR & Head Tracking** and scroll to the bottom.
+2. Set **Game Telemetry** to **Yes** (alternatively, add `server.game.telemetry.enabled = 1` to `user.cfg`, or click **Configure Automatically** in the Settings UI).
+3. Click **Game Telemetry Passphrase** to copy your passphrase.
+4. Open **Star Citizen Presence > Settings > Telemetry & Flight**, paste the passphrase, and click **Test Connection**.
+
+> [!NOTE]
+> The telemetry stream only listens locally on `127.0.0.1:2942`. Your passphrase is stored encrypted via Windows DPAPI and is never written to `config.toml`.
+
+## Downed Alerts (SOS)
+
+Open **Star Citizen Presence > Settings > Alerts (SOS)** to enable the distress popup and add one or more endpoints (Discord Webhook, Custom HTTP API, or Web Portal).
+
+> [!TIP]
+> For reliable always-on-top popup visibility while playing, run Star Citizen in **Borderless Windowed** mode.
+
+Developers integrating an Org bot or dispatch dashboard can find the `downed_alert` and `downed_resolved` JSON payload reference in [docs/ALERT_API.md](docs/ALERT_API.md).
 
 ## Configuration
 
-Settings are read from `config.toml` next to the executable (falling back to `%APPDATA%\StarCitizenPresence\config.toml` if the executable directory is not writable, or the current working directory):
+Settings are loaded from `config.toml` next to the executable (falling back to `%APPDATA%\StarCitizenPresence\config.toml` if the executable directory is not writable, or the current working directory). The `[layout]` and `[downed_alerts]` sections are managed automatically when you save changes in the Settings UI.
+
+<details>
+<summary>View default <code>config.toml</code></summary>
 
 ```toml
 discord_app_id = "1573256731809554483"
@@ -72,19 +159,18 @@ show_balance_auec = false
 show_debug_perf = false
 ```
 
-Additional `[layout]` and `[downed_alerts]` sections are managed automatically when you save changes in the **Settings** UI. Sensitive secrets (the Star Citizen Telemetry Passphrase as well as Downed Alert webhook URLs and authorization headers) are **never** written in plain text to `config.toml`; they are stored locally encrypted using Windows DPAPI.
+</details>
 
-### Enabling Star Citizen Live Telemetry (Optional)
+### Command-Line Arguments
 
-To allow Star Citizen to expose its official local gRPC telemetry stream:
-1. In Star Citizen, open **Options > Comms, FOIP, VR & Head Tracking** and scroll to the bottom.
-2. Set **Game Telemetry** to **Yes** (or add `server.game.telemetry.enabled = 1` to `user.cfg`, or click **Configure Automatically** in the Settings UI).
-3. Click **Game Telemetry Passphrase** to copy your passphrase.
-4. Open **Star Citizen Presence → Settings → Telemetry & Flight**, paste the passphrase (stored locally encrypted via Windows DPAPI), and click **Test Connection**.
-
-### Configuring Downed Alerts / SOS (Optional)
-
-Open **Star Citizen Presence → Settings → Alerts (SOS)** to enable the incapacitated distress popup and configure one or more endpoints (Discord Webhook, Custom HTTP API, or Web Portal such as Medrunners). For best popup visibility, play Star Citizen in **Borderless Windowed** mode. See [docs/ALERT_API.md](docs/ALERT_API.md) for the Custom HTTP JSON payload specification (`downed_alert` and `downed_resolved` events).
+| Flag | Description |
+| :--- | :--- |
+| `--settings` | Opens the Settings window directly. |
+| `--onboarding` / `--setup` | Launches the First-Run Onboarding wizard. |
+| `--dry-run` | Parses `Game.log` and prints presence state without connecting to Discord. |
+| `--test-downed-alert` | Opens the Downed Alert (SOS) popup with sample data. |
+| `--install-autostart` | Registers the executable in Windows autostart (`HKCU\...\Run`). |
+| `--uninstall-autostart` | Removes the Windows autostart registry entry. |
 
 ## Development
 
@@ -96,7 +182,7 @@ Open **Star Citizen Presence → Settings → Alerts (SOS)** to enable the incap
 
 ### Running and Testing
 
-Run the application in debug mode:
+Run in debug mode:
 
 ```powershell
 cargo run
@@ -110,8 +196,11 @@ cargo test --locked
 
 ### Project Structure
 
+<details>
+<summary>View repository layout</summary>
+
 | Path | Purpose |
-| --- | --- |
+| :--- | :--- |
 | `src/main.rs` | Entry point, Windows tray icon, event loop, and worker thread |
 | `src/config.rs` | `config.toml` loading, saving, and defaults |
 | `src/layout.rs` | Modular presence layout presets, blocks, icons, and timer configuration |
@@ -131,13 +220,15 @@ cargo test --locked
 | `src/wizard.rs` | Native Windows folder picker dialog and legacy setup helpers |
 | `ui/` | `Slint` UI definitions (`app.slint`, `common.slint`, `downed_alert.slint`) |
 | `docs/ALERT_API.md` | JSON webhook payload documentation for Custom HTTP / Org API endpoints |
-| `images/` | App icon, tray icon, and ship manufacturer assets |
+| `images/` | App icon, tray icon, and 16 ship manufacturer assets |
 | `installer.iss` | Multi-language Inno Setup script (EN / DE / FR) for `StarCitizenPresence-Setup.exe` |
 | `.github/workflows/release.yml` | CI workflow triggered on published GitHub releases |
 
-## Building
+</details>
 
-### Release Binary
+### Building
+
+#### Release Binary
 
 ```powershell
 cargo build --release --locked --target x86_64-pc-windows-msvc
@@ -145,7 +236,7 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 
 The compiled binary is written to `target\x86_64-pc-windows-msvc\release\star-citizen-presence.exe`.
 
-### Windows Installer
+#### Windows Installer
 
 `installer.iss` expects the binary at `target\release\star-citizen-presence.exe`:
 
@@ -157,7 +248,7 @@ Copy-Item target\x86_64-pc-windows-msvc\release\star-citizen-presence.exe target
 
 The installer is output to `dist\StarCitizenPresence-Setup.exe`.
 
-### Automated Releases
+#### Automated Releases
 
 Publishing a GitHub release triggers `.github/workflows/release.yml`, which runs `cargo test --locked`, builds the release binary and Inno Setup installer, generates release notes from commit subjects since the previous tag, and attaches the executables and `config.toml` to the release.
 
