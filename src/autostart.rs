@@ -5,7 +5,8 @@ mod imp {
     use winreg::RegKey;
 
     const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE_NAME: &str = "StarCitizenPresence";
+    const VALUE_NAME: &str = "CitizenLink";
+    const LEGACY_VALUE_NAME: &str = "StarCitizenPresence";
 
     pub fn is_enabled() -> bool {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -13,6 +14,7 @@ mod imp {
             return false;
         };
         key.get_value::<String, _>(VALUE_NAME).is_ok()
+            || key.get_value::<String, _>(LEGACY_VALUE_NAME).is_ok()
     }
 
     pub fn set_enabled(enable: bool) -> Result<(), String> {
@@ -27,14 +29,34 @@ mod imp {
             let quoted = format!("\"{}\"", exe.display());
             key.set_value(VALUE_NAME, &quoted)
                 .map_err(|e| format!("Autostart-Eintrag fehlgeschlagen: {e}"))?;
+            let _ = key.delete_value(LEGACY_VALUE_NAME);
         } else {
-            match key.delete_value(VALUE_NAME) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Autostart-Eintrag konnte nicht entfernt werden: {e}")),
+            for name in [VALUE_NAME, LEGACY_VALUE_NAME] {
+                match key.delete_value(name) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("Autostart-Eintrag konnte nicht entfernt werden: {e}")),
+                }
             }
         }
         Ok(())
+    }
+
+    /// Migrates an existing legacy `StarCitizenPresence` autostart entry to `CitizenLink`.
+    pub fn migrate_legacy_entry() {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok(key) = hkcu.open_subkey_with_flags(RUN_KEY_PATH, KEY_READ | KEY_WRITE) else {
+            return;
+        };
+        if key.get_value::<String, _>(LEGACY_VALUE_NAME).is_ok() {
+            if key.get_value::<String, _>(VALUE_NAME).is_err() {
+                if let Ok(exe) = env::current_exe() {
+                    let quoted = format!("\"{}\"", exe.display());
+                    let _ = key.set_value(VALUE_NAME, &quoted);
+                }
+            }
+            let _ = key.delete_value(LEGACY_VALUE_NAME);
+        }
     }
 }
 
@@ -47,6 +69,8 @@ mod imp {
     pub fn set_enabled(_enable: bool) -> Result<(), String> {
         Err("Autostart wird nur unter Windows unterstützt.".to_string())
     }
+
+    pub fn migrate_legacy_entry() {}
 }
 
-pub use imp::{is_enabled, set_enabled};
+pub use imp::{is_enabled, migrate_legacy_entry, set_enabled};

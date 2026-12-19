@@ -2,6 +2,7 @@
 
 mod alerts;
 mod autostart;
+mod blueprints;
 mod config;
 mod discord;
 mod downed_ui;
@@ -18,6 +19,7 @@ mod updater;
 mod wizard;
 
 use crate::alerts::{DownedContext, DownedTrigger, DownedTriggerEvent};
+use crate::blueprints::{parse_blueprint_line, BlueprintEvent, BlueprintHistoryStore};
 use crate::config::{resolve_config_path, resolve_writable_config_path, Config};
 use crate::discord::DiscordClient;
 use crate::i18n::Language;
@@ -147,16 +149,44 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 if reset {
                     state.reset();
                 }
-                for line in &lines {
-                    apply_log_line(&mut state, line);
-                }
                 let snap = if config.use_telemetry {
                     telemetry.latest()
                 } else {
                     None
                 };
+                let lang = Language::from_config_str(&config.language);
+                let mut new_live_blueprints: Vec<BlueprintEvent> = Vec::new();
+                for line in &lines {
+                    apply_log_line(&mut state, line);
+                    if config.blueprints.enabled {
+                        if let Some(parsed) = parse_blueprint_line(line) {
+                            let ev = BlueprintEvent::from_parsed(parsed, &state, snap.as_ref());
+                            let mut store = BlueprintHistoryStore::load_default();
+                            if store.record(ev.clone()) && !reset {
+                                new_live_blueprints.push(ev);
+                            }
+                        }
+                    }
+                }
+                if !new_live_blueprints.is_empty() && config.blueprints.api_enabled {
+                    let bp_cfg = config.blueprints.clone();
+                    thread::spawn(move || {
+                        let secrets = secret_store::load_blueprint_secrets();
+                        for ev in new_live_blueprints {
+                            let results = blueprints::dispatch_event_to_enabled_endpoints(
+                                &ev,
+                                &bp_cfg,
+                                &secrets,
+                                lang,
+                            );
+                            if results.iter().any(|r| r.ok) {
+                                let mut store = BlueprintHistoryStore::load_default();
+                                store.mark_api_dispatched(&ev.event_key);
+                            }
+                        }
+                    });
+                }
                 if watcher.current_path().is_some() || snap.is_some() {
-                    let lang = Language::from_config_str(&config.language);
                     let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
                     discord.update(&rendered);
 
@@ -212,6 +242,7 @@ struct TrayApp {
     toggle_item: MenuItem,
     reload_item: MenuItem,
     settings_item: MenuItem,
+    blueprints_item: MenuItem,
     pick_dir_item: MenuItem,
     env_submenu: Submenu,
     env_auto_item: CheckMenuItem,
@@ -253,7 +284,7 @@ impl TrayApp {
 
         let status_item = MenuItem::new(
             format!(
-                "Star Citizen Presence v{} • {}",
+                "CitizenLink v{} • {}",
                 updater::CURRENT_VERSION,
                 tr.tray_active
             ),
@@ -264,6 +295,7 @@ impl TrayApp {
         let toggle_item = MenuItem::new(tr.tray_stop, true, None);
         let reload_item = MenuItem::new(tr.tray_reload, true, None);
         let settings_item = MenuItem::new(tr.tray_settings, true, None);
+        let blueprints_item = MenuItem::new(tr.tray_blueprints, true, None);
         let pick_dir_item = MenuItem::new(tr.tray_pick_dir, true, None);
 
         let cur_env = initial_config.preferred_env.trim();
@@ -313,6 +345,7 @@ impl TrayApp {
             &reload_item,
             &PredefinedMenuItem::separator(),
             &settings_item,
+            &blueprints_item,
             &pick_dir_item,
             &env_submenu,
             &require_process_item,
@@ -327,7 +360,7 @@ impl TrayApp {
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Star Citizen Presence")
+            .with_tooltip("CitizenLink")
             .with_icon(load_tray_icon())
             .build()
             .expect("Tray-Icon konnte nicht erstellt werden");
@@ -342,6 +375,7 @@ impl TrayApp {
             toggle_item,
             reload_item,
             settings_item,
+            blueprints_item,
             pick_dir_item,
             env_submenu,
             env_auto_item,
@@ -386,7 +420,7 @@ impl TrayApp {
             .map(|w| w.active.load(Ordering::SeqCst))
             .unwrap_or(true);
         self.status_item.set_text(format!(
-            "Star Citizen Presence v{} • {}",
+            "CitizenLink v{} • {}",
             updater::CURRENT_VERSION,
             if is_active { tr.tray_active } else { tr.tray_paused }
         ));
@@ -394,6 +428,7 @@ impl TrayApp {
             .set_text(if is_active { tr.tray_stop } else { tr.tray_start });
         self.reload_item.set_text(tr.tray_reload);
         self.settings_item.set_text(tr.tray_settings);
+        self.blueprints_item.set_text(tr.tray_blueprints);
         self.pick_dir_item.set_text(tr.tray_pick_dir);
         self.env_submenu.set_text(tr.tray_env_menu);
         self.env_auto_item.set_text(tr.tray_env_auto);
@@ -514,14 +549,14 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 if next {
                     self.toggle_item.set_text(tr.tray_stop);
                     self.status_item.set_text(format!(
-                        "Star Citizen Presence v{} • {}",
+                        "CitizenLink v{} • {}",
                         updater::CURRENT_VERSION,
                         tr.tray_active
                     ));
                 } else {
                     self.toggle_item.set_text(tr.tray_start);
                     self.status_item.set_text(format!(
-                        "Star Citizen Presence v{} • {}",
+                        "CitizenLink v{} • {}",
                         updater::CURRENT_VERSION,
                         tr.tray_paused
                     ));
@@ -531,15 +566,20 @@ impl ApplicationHandler<AppEvent> for TrayApp {
             if let Some(worker) = &self.worker {
                 worker.reload.store(true, Ordering::SeqCst);
             }
-        } else if event.id == self.settings_item.id() {
+        } else if event.id == self.settings_item.id() || event.id == self.blueprints_item.id() {
             if self.settings_open.swap(true, Ordering::SeqCst) {
                 return;
             }
+            let arg = if event.id == self.blueprints_item.id() {
+                "--blueprints"
+            } else {
+                "--settings"
+            };
             let settings_open = Arc::clone(&self.settings_open);
             let proxy = self.proxy.clone();
             thread::spawn(move || {
                 if let Ok(exe) = env::current_exe() {
-                    if let Ok(mut child) = Command::new(exe).arg("--settings").spawn() {
+                    if let Ok(mut child) = Command::new(exe).arg(arg).spawn() {
                         if let Ok(status) = child.wait() {
                             if status.success() {
                                 let _ = proxy.send_event(AppEvent::SettingsSaved);
@@ -616,7 +656,7 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 match updater::check_and_update() {
                     Ok(UpdateResult::UpToDate(v)) => {
                         updater::show_message(
-                            "Star Citizen Presence",
+                            "CitizenLink",
                             &tr.update_up_to_date(&v),
                         );
                     }
@@ -663,18 +703,32 @@ fn run_dry_run() {
         return;
     }
 
+    let mut detected_blueprints = Vec::new();
     for line in &lines {
         apply_log_line(&mut state, line);
+        if let Some(parsed) = parse_blueprint_line(line) {
+            detected_blueprints.push(BlueprintEvent::from_parsed(parsed, &state, None));
+        }
     }
     let lang = Language::from_config_str(&config.language);
     let rendered = state.render(lang);
     println!(
-        "Dry-Run Ergebnis:\n  Details: {}\n  State:   {}\n  Large:   {} ({})\n  Small:   {:?}",
-        rendered.details, rendered.state, rendered.large_image, rendered.large_text, rendered.small_image
+        "Dry-Run Ergebnis:\n  Details: {}\n  State:   {}\n  Large:   {} ({})\n  Small:   {:?}\n  Blueprints gefunden: {}",
+        rendered.details,
+        rendered.state,
+        rendered.large_image,
+        rendered.large_text,
+        rendered.small_image,
+        detected_blueprints.len()
     );
+    for bp in &detected_blueprints {
+        println!("    - [{}] {}", bp.timestamp_utc, bp.name);
+    }
 }
 
 fn main() {
+    config::migrate_legacy_appdata();
+
     let args: Vec<String> = env::args().collect();
 
     if args.iter().any(|a| a == "--dry-run") {
@@ -683,6 +737,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--settings") {
         let saved = settings_ui::run_settings_window();
+        std::process::exit(if saved { 0 } else { 2 });
+    }
+    if args.iter().any(|a| a == "--blueprints") {
+        let saved = settings_ui::run_settings_window_on_tab(5);
         std::process::exit(if saved { 0 } else { 2 });
     }
     if args.iter().any(|a| a == "--onboarding") {
@@ -716,6 +774,8 @@ fn main() {
         }
         return;
     }
+
+    autostart::migrate_legacy_entry();
 
     let force_setup = args.iter().any(|a| a == "--setup");
     let read_path = resolve_config_path();

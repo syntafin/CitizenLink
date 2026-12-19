@@ -1,23 +1,23 @@
 use crate::alerts::EndpointSecret;
 use std::collections::HashMap;
-use std::env;
 use std::fs;
 use std::path::PathBuf;
 
 const CRED_FILE_NAME: &str = "telemetry.cred";
 const ALERT_SECRETS_FILE_NAME: &str = "alert_secrets.cred";
+const BLUEPRINT_SECRETS_FILE_NAME: &str = "blueprint_secrets.cred";
+// Kept unchanged for Windows DPAPI backwards compatibility with existing StarCitizenPresence credentials.
 #[cfg(target_os = "windows")]
 const DPAPI_ENTROPY: &[u8] = b"StarCitizenPresence.TelemetryPassphrase.v1";
 
 pub fn credential_file_path() -> PathBuf {
-    if let Ok(appdata) = env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata)
-                .join("StarCitizenPresence")
-                .join(CRED_FILE_NAME);
-        }
-    }
-    PathBuf::from(CRED_FILE_NAME)
+    crate::config::appdata_dir()
+        .map(|dir| dir.join(CRED_FILE_NAME))
+        .unwrap_or_else(|| PathBuf::from(CRED_FILE_NAME))
+}
+
+fn legacy_credential_file_path() -> Option<PathBuf> {
+    crate::config::legacy_appdata_dir().map(|dir| dir.join(CRED_FILE_NAME))
 }
 
 #[allow(dead_code)]
@@ -27,7 +27,9 @@ pub fn has_passphrase() -> bool {
 
 pub fn load_passphrase() -> Option<String> {
     let path = credential_file_path();
-    let encrypted = fs::read(&path).ok()?;
+    let encrypted = fs::read(&path)
+        .ok()
+        .or_else(|| legacy_credential_file_path().and_then(|p| fs::read(p).ok()))?;
     if encrypted.is_empty() {
         return None;
     }
@@ -65,23 +67,30 @@ pub fn clear_passphrase() -> Result<(), String> {
         fs::remove_file(&path)
             .map_err(|e| format!("Konnte gespeicherte Passphrase nicht entfernen: {e}"))?;
     }
+    if let Some(legacy) = legacy_credential_file_path() {
+        if legacy.exists() {
+            let _ = fs::remove_file(legacy);
+        }
+    }
     Ok(())
 }
 
 pub fn alert_secrets_file_path() -> PathBuf {
-    if let Ok(appdata) = env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata)
-                .join("StarCitizenPresence")
-                .join(ALERT_SECRETS_FILE_NAME);
-        }
-    }
-    PathBuf::from(ALERT_SECRETS_FILE_NAME)
+    crate::config::appdata_dir()
+        .map(|dir| dir.join(ALERT_SECRETS_FILE_NAME))
+        .unwrap_or_else(|| PathBuf::from(ALERT_SECRETS_FILE_NAME))
+}
+
+fn legacy_alert_secrets_file_path() -> Option<PathBuf> {
+    crate::config::legacy_appdata_dir().map(|dir| dir.join(ALERT_SECRETS_FILE_NAME))
 }
 
 pub fn load_alert_secrets() -> HashMap<String, EndpointSecret> {
     let path = alert_secrets_file_path();
-    let Ok(encrypted) = fs::read(&path) else {
+    let Some(encrypted) = fs::read(&path)
+        .ok()
+        .or_else(|| legacy_alert_secrets_file_path().and_then(|p| fs::read(p).ok()))
+    else {
         return HashMap::new();
     };
     if encrypted.is_empty() {
@@ -104,6 +113,11 @@ pub fn save_alert_secrets(secrets: &HashMap<String, EndpointSecret>) -> Result<(
             fs::remove_file(&path)
                 .map_err(|e| format!("Konnte gespeicherte Notruf-Secrets nicht entfernen: {e}"))?;
         }
+        if let Some(legacy) = legacy_alert_secrets_file_path() {
+            if legacy.exists() {
+                let _ = fs::remove_file(legacy);
+            }
+        }
         return Ok(());
     }
     let json = serde_json::to_vec(&cleaned)
@@ -117,6 +131,53 @@ pub fn save_alert_secrets(secrets: &HashMap<String, EndpointSecret>) -> Result<(
     }
     fs::write(&path, protected)
         .map_err(|e| format!("Konnte verschlüsselte Notruf-Secrets nicht speichern: {e}"))
+}
+
+pub fn blueprint_secrets_file_path() -> PathBuf {
+    crate::config::appdata_dir()
+        .map(|dir| dir.join(BLUEPRINT_SECRETS_FILE_NAME))
+        .unwrap_or_else(|| PathBuf::from(BLUEPRINT_SECRETS_FILE_NAME))
+}
+
+pub fn load_blueprint_secrets() -> HashMap<String, EndpointSecret> {
+    let path = blueprint_secrets_file_path();
+    let Ok(encrypted) = fs::read(&path) else {
+        return HashMap::new();
+    };
+    if encrypted.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(plain) = unprotect_bytes(&encrypted) else {
+        return HashMap::new();
+    };
+    serde_json::from_slice(&plain).unwrap_or_default()
+}
+
+pub fn save_blueprint_secrets(secrets: &HashMap<String, EndpointSecret>) -> Result<(), String> {
+    let cleaned: HashMap<&String, &EndpointSecret> = secrets
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let path = blueprint_secrets_file_path();
+    if cleaned.is_empty() {
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| {
+                format!("Konnte gespeicherte Blueprint-API-Secrets nicht entfernen: {e}")
+            })?;
+        }
+        return Ok(());
+    }
+    let json = serde_json::to_vec(&cleaned)
+        .map_err(|e| format!("Konnte Blueprint-API-Secrets nicht serialisieren: {e}"))?;
+    let protected = protect_bytes(&json)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Konnte Ordner für Zugangsdaten nicht erstellen: {e}"))?;
+        }
+    }
+    fs::write(&path, protected)
+        .map_err(|e| format!("Konnte verschlüsselte Blueprint-API-Secrets nicht speichern: {e}"))
 }
 
 #[cfg(target_os = "windows")]

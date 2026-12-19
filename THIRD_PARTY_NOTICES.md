@@ -1,6 +1,6 @@
 # Third-Party Notices & Unofficial Project Disclaimer
 
-**Star Citizen Presence** is an unofficial, independent, non-commercial community tool and is not affiliated with, endorsed, or sponsored by Cloud Imperium Games (CIG) or Roberts Space Industries (RSI).
+**CitizenLink** is an unofficial, independent, non-commercial community tool and is not affiliated with, endorsed, or sponsored by Cloud Imperium Games (CIG) or Roberts Space Industries (RSI).
 
 ## Star Citizen SDK (`cig-oss/starcitizen-sdk`)
 

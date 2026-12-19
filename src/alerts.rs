@@ -566,12 +566,7 @@ pub struct ActiveAlertRecord {
 }
 
 fn appdata_dir() -> PathBuf {
-    if let Ok(appdata) = env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("StarCitizenPresence");
-        }
-    }
-    env::temp_dir().join("StarCitizenPresence")
+    crate::config::appdata_dir().unwrap_or_else(|| env::temp_dir().join("CitizenLink"))
 }
 
 pub fn active_alert_path() -> PathBuf {
@@ -874,10 +869,10 @@ pub fn build_discord_embed_payload(
     }
 
     const DISCORD_WEBHOOK_AVATAR_URL: &str =
-        "https://raw.githubusercontent.com/syntafin/StarCitizen-RPC/main/images/app_icon.png";
+        "https://raw.githubusercontent.com/syntafin/CitizenLink/main/images/app_icon.png";
 
     let mut body = serde_json::json!({
-        "username": "Star Citizen Presence",
+        "username": "CitizenLink",
         "avatar_url": DISCORD_WEBHOOK_AVATAR_URL,
         "embeds": [{
             "title": title,

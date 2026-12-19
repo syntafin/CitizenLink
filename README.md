@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="images/app_icon.png" alt="Star Citizen Presence Logo" width="120" height="120" />
+  <img src="images/app_icon.png" alt="CitizenLink Logo" width="120" height="120" />
 
-  <h1>Star Citizen Presence</h1>
+  <h1>CitizenLink</h1>
 
   <p>
     A lightweight Windows system tray application written in Rust that reads Star Citizen's
@@ -9,16 +9,16 @@
   </p>
 
   <p>
-    <a href="https://github.com/syntafin/StarCitizen-RPC/releases/latest">
-      <img src="https://img.shields.io/github/v/release/syntafin/StarCitizen-RPC?style=flat-square&label=Release&color=4fc3f7" alt="Latest Release" />
+    <a href="https://github.com/syntafin/CitizenLink/releases/latest">
+      <img src="https://img.shields.io/github/v/release/syntafin/CitizenLink?style=flat-square&label=Release&color=4fc3f7" alt="Latest Release" />
     </a>
-    <a href="https://github.com/syntafin/StarCitizen-RPC/releases">
-      <img src="https://img.shields.io/github/downloads/syntafin/StarCitizen-RPC/total?style=flat-square&label=Downloads&color=22a559" alt="Total Downloads" />
+    <a href="https://github.com/syntafin/CitizenLink/releases">
+      <img src="https://img.shields.io/github/downloads/syntafin/CitizenLink/total?style=flat-square&label=Downloads&color=22a559" alt="Total Downloads" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-5c6bc0?style=flat-square" alt="Platform: Windows x64" />
     <img src="https://img.shields.io/badge/Star%20Citizen%20SDK-5.0.4-38bdf8?style=flat-square" alt="Star Citizen SDK 5.0.4" />
     <a href="LICENSE">
-      <img src="https://img.shields.io/github/license/syntafin/StarCitizen-RPC?style=flat-square&color=181a20" alt="License: GPLv3" />
+      <img src="https://img.shields.io/github/license/syntafin/CitizenLink?style=flat-square&color=181a20" alt="License: GPLv3" />
     </a>
   </p>
 
@@ -36,7 +36,7 @@
 
 ## Overview
 
-Star Citizen Presence runs quietly in your Windows system tray and keeps your Discord status synced with what you are doing in the verse. It works out of the box by tailing `Game.log`, and can optionally connect to CIG's official local `GameTelemetryService` (`127.0.0.1:2942`) for live flight, contract, combat, and medical data. Whenever telemetry is turned off or unavailable, the app automatically falls back to `Game.log`.
+CitizenLink runs quietly in your Windows system tray and keeps your Discord status synced with what you are doing in the verse. It works out of the box by tailing `Game.log`, and can optionally connect to CIG's official local `GameTelemetryService` (`127.0.0.1:2942`) for live flight, contract, combat, and medical data. Whenever telemetry is turned off or unavailable, the app automatically falls back to `Game.log`.
 
 ### Data Sources at a Glance
 
@@ -50,6 +50,7 @@ Star Citizen Presence runs quietly in your Windows system tray and keeps your Di
 | Crew role, tracked contract & objective progress, CrimeStat | No | Yes |
 | Vitals, environment, combat status, optional aUEC balance & server FPS/ping | No | Yes |
 | Automatic Downed Alerts (SOS) on `Incapacitated` | No | Yes |
+| Blueprint Receive Detection & Optional External API | Yes | Enriches location / shard |
 
 ## Features
 
@@ -64,6 +65,9 @@ When live telemetry reports that your character is `Incapacitated`, the app open
 
 Active alerts can auto-resolve when you are revived or respawn.
 
+### Blueprint Detection & Optional External API
+CitizenLink detects newly received blueprints from `Game.log`, keeps a persistent local history in `%APPDATA%\CitizenLink\blueprints.json` (accessible via the **Blueprints** tab in Settings or directly from the tray menu), and can optionally forward live drops to **Discord Webhooks** or **Custom HTTP APIs** (opt-in, DPAPI-encrypted credentials). See [docs/BLUEPRINT_API.md](docs/BLUEPRINT_API.md) for JSON payload examples and field documentation.
+
 ### System Tray, Multi-Environment & Auto-Updater
 - Automatically detects `LIVE`, `PTU`, `EPTU`, and `TECH-PREVIEW` folders across configured base directories, or locks to one environment via `preferred_env`.
 - Clears Discord Rich Presence automatically when `StarCitizen.exe` is not running (toggleable via `require_running_process`).
@@ -75,12 +79,12 @@ All granular privacy toggles (location, region/shard, CrimeStat, contracts, vita
 
 ## Installation
 
-Download the latest release from [GitHub Releases](https://github.com/syntafin/StarCitizen-RPC/releases):
+Download the latest release from [GitHub Releases](https://github.com/syntafin/CitizenLink/releases):
 
 | Package | Description |
 | :--- | :--- |
-| **`StarCitizenPresence-Setup.exe`** | Multi-language Windows installer (EN / DE / FR). Installs to `%LOCALAPPDATA%\Programs\StarCitizenPresence` with an optional Windows autostart entry. |
-| **`star-citizen-presence.exe`** | Standalone portable executable. Place a `config.toml` next to it if you want custom settings. |
+| **`CitizenLink-Setup.exe`** | Multi-language Windows installer (EN / DE / FR). Installs to `%LOCALAPPDATA%\Programs\CitizenLink` with an optional Windows autostart entry. |
+| **`citizenlink.exe`** | Standalone portable executable. Place a `config.toml` next to it if you want custom settings. |
 
 On first launch, the onboarding wizard scans your drives for Star Citizen installations, helps you enable live telemetry if desired, and lets you select your starting presence layout.
 
@@ -91,14 +95,14 @@ Enabling CIG's local gRPC telemetry stream is optional and takes about a minute:
 1. In Star Citizen, open **Options > Comms, FOIP, VR & Head Tracking** and scroll to the bottom.
 2. Set **Game Telemetry** to **Yes** (alternatively, add `server.game.telemetry.enabled = 1` to `user.cfg`, or click **Configure Automatically** in the Settings UI).
 3. Click **Game Telemetry Passphrase** to copy your passphrase.
-4. Open **Star Citizen Presence > Settings > Telemetry & Flight**, paste the passphrase, and click **Test Connection**.
+4. Open **CitizenLink > Settings > Telemetry & Flight**, paste the passphrase, and click **Test Connection**.
 
 > [!NOTE]
 > The telemetry stream only listens locally on `127.0.0.1:2942`. Your passphrase is stored encrypted via Windows DPAPI and is never written to `config.toml`.
 
 ## Downed Alerts (SOS)
 
-Open **Star Citizen Presence > Settings > Alerts (SOS)** to enable the distress popup and add one or more endpoints (Discord Webhook, Custom HTTP API, or Web Portal).
+Open **CitizenLink > Settings > Alerts (SOS)** to enable the distress popup and add one or more endpoints (Discord Webhook, Custom HTTP API, or Web Portal).
 
 > [!TIP]
 > For reliable always-on-top popup visibility while playing, run Star Citizen in **Borderless Windowed** mode.
@@ -107,7 +111,7 @@ Developers integrating an Org bot or dispatch dashboard can find the `downed_ale
 
 ## Configuration
 
-Settings are loaded from `config.toml` next to the executable (falling back to `%APPDATA%\StarCitizenPresence\config.toml` if the executable directory is not writable, or the current working directory). The `[layout]` and `[downed_alerts]` sections are managed automatically when you save changes in the Settings UI.
+Settings are loaded from `config.toml` next to the executable (falling back to `%APPDATA%\CitizenLink\config.toml` if the executable directory is not writable, or the current working directory). The `[layout]` and `[downed_alerts]` sections are managed automatically when you save changes in the Settings UI.
 
 <details>
 <summary>View default <code>config.toml</code></summary>
@@ -178,7 +182,7 @@ show_debug_perf = false
 
 - **Rust toolchain** (stable, Rust 2021 edition, `x86_64-pc-windows-msvc` target)
 - **Protocol Buffers compiler (`protoc`)** (required to compile `sc-telemetry-proto` from the Star Citizen SDK)
-- **Inno Setup 6** (optional, only needed to build `StarCitizenPresence-Setup.exe` locally)
+- **Inno Setup 6** (optional, only needed to build `CitizenLink-Setup.exe` locally)
 
 ### Running and Testing
 
@@ -221,7 +225,7 @@ cargo test --locked
 | `ui/` | `Slint` UI definitions (`app.slint`, `common.slint`, `downed_alert.slint`) |
 | `docs/ALERT_API.md` | JSON webhook payload documentation for Custom HTTP / Org API endpoints |
 | `images/` | App icon, tray icon, and 16 ship manufacturer assets |
-| `installer.iss` | Multi-language Inno Setup script (EN / DE / FR) for `StarCitizenPresence-Setup.exe` |
+| `installer.iss` | Multi-language Inno Setup script (EN / DE / FR) for `CitizenLink-Setup.exe` |
 | `.github/workflows/release.yml` | CI workflow triggered on published GitHub releases |
 
 </details>
@@ -234,19 +238,19 @@ cargo test --locked
 cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
-The compiled binary is written to `target\x86_64-pc-windows-msvc\release\star-citizen-presence.exe`.
+The compiled binary is written to `target\x86_64-pc-windows-msvc\release\citizenlink.exe`.
 
 #### Windows Installer
 
-`installer.iss` expects the binary at `target\release\star-citizen-presence.exe`:
+`installer.iss` expects the binary at `target\release\citizenlink.exe`:
 
 ```powershell
 New-Item -ItemType Directory -Force -Path target\release | Out-Null
-Copy-Item target\x86_64-pc-windows-msvc\release\star-citizen-presence.exe target\release\star-citizen-presence.exe -Force
+Copy-Item target\x86_64-pc-windows-msvc\release\citizenlink.exe target\release\citizenlink.exe -Force
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.3.0" installer.iss
 ```
 
-The installer is output to `dist\StarCitizenPresence-Setup.exe`.
+The installer is output to `dist\CitizenLink-Setup.exe`.
 
 #### Automated Releases
 

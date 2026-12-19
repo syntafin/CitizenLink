@@ -3,16 +3,18 @@
 #endif
 
 [Setup]
-AppName=Star Citizen Presence
+; Keep AppId identical to the legacy implicit AppId ("Star Citizen Presence") so upgrades replace the old entry cleanly.
+AppId=Star Citizen Presence
+AppName=CitizenLink
 AppVersion={#AppVersion}
 AppPublisher=syntafin
-AppPublisherURL=https://github.com/syntafin/starcitizen-rpc
-DefaultDirName={localappdata}\Programs\StarCitizenPresence
-DefaultGroupName=Star Citizen Presence
+AppPublisherURL=https://github.com/syntafin/CitizenLink
+DefaultDirName={localappdata}\Programs\CitizenLink
+DefaultGroupName=CitizenLink
 SetupIconFile=images\app_icon.ico
-UninstallDisplayIcon={app}\star-citizen-presence.exe
+UninstallDisplayIcon={app}\citizenlink.exe
 OutputDir=dist
-OutputBaseFilename=StarCitizenPresence-Setup
+OutputBaseFilename=CitizenLink-Setup
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -29,22 +31,27 @@ french.AutostartTask=Démarrer avec Windows (Démarrage automatique)
 english.OptionsGroup=Options:
 german.OptionsGroup=Optionen:
 french.OptionsGroup=Options :
-english.LaunchAfterInstall=Launch Star Citizen Presence now
-german.LaunchAfterInstall=Star Citizen Presence jetzt starten
-french.LaunchAfterInstall=Lancer Star Citizen Presence maintenant
+english.LaunchAfterInstall=Launch CitizenLink now
+german.LaunchAfterInstall=CitizenLink jetzt starten
+french.LaunchAfterInstall=Lancer CitizenLink maintenant
 
 [Tasks]
 Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:OptionsGroup}"
 
+[InstallDelete]
+Type: files; Name: "{app}\star-citizen-presence.exe"
+Type: files; Name: "{group}\Star Citizen Presence.lnk"
+
 [Files]
-Source: "target\release\star-citizen-presence.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "target\release\citizenlink.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "config.toml"; DestDir: "{app}"; Flags: onlyifdoesntexist
 
 [Icons]
-Name: "{group}\Star Citizen Presence"; Filename: "{app}\star-citizen-presence.exe"; WorkingDir: "{app}"
+Name: "{group}\CitizenLink"; Filename: "{app}\citizenlink.exe"; WorkingDir: "{app}"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "StarCitizenPresence"; ValueData: """{app}\star-citizen-presence.exe"""; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "StarCitizenPresence"; Flags: deletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CitizenLink"; ValueData: """{app}\citizenlink.exe"""; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\star-citizen-presence.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\citizenlink.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent

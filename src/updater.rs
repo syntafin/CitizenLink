@@ -4,7 +4,8 @@ use std::fs::File;
 use std::io;
 use std::process::Command;
 
-const GITHUB_REPO: &str = "syntafin/starcitizen-rpc";
+const GITHUB_REPO: &str = "syntafin/CitizenLink";
+const LEGACY_GITHUB_REPO: &str = "syntafin/starcitizen-rpc";
 pub const CURRENT_VERSION: &str = match option_env!("APP_VERSION") {
     Some(v) if !v.is_empty() => v,
     _ => env!("CARGO_PKG_VERSION"),
@@ -38,17 +39,34 @@ fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-pub fn check_and_update() -> Result<UpdateResult, String> {
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let resp = ureq::get(&url)
-        .set("User-Agent", "star-citizen-presence")
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("GitHub-Abfrage fehlgeschlagen: {e}"))?;
+fn fetch_latest_release() -> Result<GitHubRelease, String> {
+    let mut last_err = None;
+    for repo in [GITHUB_REPO, LEGACY_GITHUB_REPO] {
+        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        match ureq::get(&url)
+            .set("User-Agent", "citizenlink")
+            .set("Accept", "application/vnd.github+json")
+            .call()
+        {
+            Ok(resp) => {
+                return resp
+                    .into_json()
+                    .map_err(|e| format!("Ungültige GitHub-Antwort: {e}"));
+            }
+            Err(ureq::Error::Status(404, _)) => {
+                last_err = Some(format!("GitHub-Release für {repo} nicht gefunden (404)"));
+                continue;
+            }
+            Err(e) => {
+                return Err(format!("GitHub-Abfrage fehlgeschlagen: {e}"));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "GitHub-Abfrage fehlgeschlagen.".to_string()))
+}
 
-    let release: GitHubRelease = resp
-        .into_json()
-        .map_err(|e| format!("Ungültige GitHub-Antwort: {e}"))?;
+pub fn check_and_update() -> Result<UpdateResult, String> {
+    let release = fetch_latest_release()?;
 
     let remote_ver = parse_semver(&release.tag_name)
         .ok_or_else(|| format!("Ungültiges Release-Tag: {}", release.tag_name))?;
@@ -61,7 +79,13 @@ pub fn check_and_update() -> Result<UpdateResult, String> {
     let asset = release
         .assets
         .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("star-citizen-presence.exe"))
+        .find(|a| a.name.eq_ignore_ascii_case("citizenlink.exe"))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("star-citizen-presence.exe"))
+        })
         .or_else(|| {
             release.assets.iter().find(|a| {
                 let lower = a.name.to_ascii_lowercase();
@@ -71,11 +95,11 @@ pub fn check_and_update() -> Result<UpdateResult, String> {
         .ok_or_else(|| "Kein .exe-Asset im neuesten GitHub Release gefunden.".to_string())?;
 
     let dl_resp = ureq::get(&asset.browser_download_url)
-        .set("User-Agent", "star-citizen-presence")
+        .set("User-Agent", "citizenlink")
         .call()
         .map_err(|e| format!("Download fehlgeschlagen: {e}"))?;
 
-    let tmp_path = env::temp_dir().join("star-citizen-presence-update.exe");
+    let tmp_path = env::temp_dir().join("citizenlink-update.exe");
     {
         let mut reader = dl_resp.into_reader();
         let mut out = File::create(&tmp_path)

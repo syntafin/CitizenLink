@@ -2,6 +2,9 @@ use crate::alerts::{
     dispatch_to_endpoint, AlertEndpoint, DownedContext, EndpointKind, EndpointSecret, ThreatTag,
 };
 use crate::autostart;
+use crate::blueprints::{
+    self, BlueprintEndpoint, BlueprintEndpointKind, BlueprintEvent, BlueprintHistoryStore,
+};
 use crate::config::{
     discover_sc_base_dirs, resolve_config_path, resolve_writable_config_path, Config,
     UnknownVehicleMode,
@@ -128,6 +131,14 @@ struct SettingsState {
     alert_secrets_dirty: bool,
     selected_endpoint_idx: i32,
     ep_test_status: Arc<Mutex<Option<(String, bool)>>>,
+
+    // Blueprints
+    bp_history: Vec<BlueprintEvent>,
+    bp_secrets: HashMap<String, EndpointSecret>,
+    bp_secrets_dirty: bool,
+    bp_selected_endpoint_idx: i32,
+    bp_ep_test_status: Arc<Mutex<Option<(String, bool)>>>,
+    bp_refresh_tick: u32,
 }
 
 impl SettingsState {
@@ -149,6 +160,13 @@ impl SettingsState {
             TelemetryClient::start(config.use_telemetry, config.telemetry_port, stored_pass);
         let alert_secrets = secret_store::load_alert_secrets();
         let selected_endpoint_idx = if config.downed_alerts.endpoints.is_empty() {
+            -1
+        } else {
+            0
+        };
+        let bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+        let bp_secrets = secret_store::load_blueprint_secrets();
+        let bp_selected_endpoint_idx = if config.blueprints.endpoints.is_empty() {
             -1
         } else {
             0
@@ -177,6 +195,12 @@ impl SettingsState {
             alert_secrets_dirty: false,
             selected_endpoint_idx,
             ep_test_status: Arc::new(Mutex::new(None)),
+            bp_history,
+            bp_secrets,
+            bp_secrets_dirty: false,
+            bp_selected_endpoint_idx,
+            bp_ep_test_status: Arc::new(Mutex::new(None)),
+            bp_refresh_tick: 0,
         }
     }
 
@@ -265,6 +289,20 @@ impl SettingsState {
                 .retain(|k, _| valid_ids.contains(k.as_str()));
             secret_store::save_alert_secrets(&self.alert_secrets)?;
             self.alert_secrets_dirty = false;
+        }
+
+        if self.bp_secrets_dirty {
+            let valid_ids: std::collections::HashSet<&str> = self
+                .config
+                .blueprints
+                .endpoints
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect();
+            self.bp_secrets
+                .retain(|k, _| valid_ids.contains(k.as_str()));
+            secret_store::save_blueprint_secrets(&self.bp_secrets)?;
+            self.bp_secrets_dirty = false;
         }
 
         self.config.setup_completed = true;
@@ -443,7 +481,7 @@ fn build_ui_texts(lang: Language) -> UiTexts {
             "Live vom Spiel",
             "Passphrase aus dem Spiel eingeben...",
             "Steuere im Detail, welche Daten aus dem Spiel in Discord angezeigt werden dürfen.",
-            "Über Star Citizen Presence",
+            "Über CitizenLink",
             "Open Source unter GNU GPLv3. Unabhängiges Community-Projekt, nicht verbunden mit CIG/RSI.",
             "Speichern",
             "Schließen",
@@ -464,7 +502,7 @@ fn build_ui_texts(lang: Language) -> UiTexts {
             "Live from game",
             "Enter in-game passphrase...",
             "Fine-tune which in-game details are allowed to appear in Discord.",
-            "About Star Citizen Presence",
+            "About CitizenLink",
             "Open Source under GNU GPLv3. Independent community project, not affiliated with CIG/RSI.",
             "Save",
             "Close",
@@ -485,7 +523,7 @@ fn build_ui_texts(lang: Language) -> UiTexts {
             "En direct du jeu",
             "Saisir la phrase secrète du jeu...",
             "Choisissez précisément quelles données du jeu peuvent apparaître dans Discord.",
-            "À propos de Star Citizen Presence",
+            "À propos de CitizenLink",
             "Open Source sous GNU GPLv3. Projet communautaire indépendant, non affilié à CIG/RSI.",
             "Enregistrer",
             "Fermer",
@@ -503,6 +541,12 @@ fn build_ui_texts(lang: Language) -> UiTexts {
             Language::De => "Notrufe (SOS)",
             Language::Fr => "Alertes (SOS)",
             Language::En => "Alerts (SOS)",
+        }
+        .into(),
+        nav_blueprints: match lang {
+            Language::De => "Blueprints",
+            Language::Fr => "Plans (BP)",
+            Language::En => "Blueprints",
         }
         .into(),
         nav_general: tr.settings_tab_general.into(),
@@ -792,6 +836,132 @@ fn build_ui_texts(lang: Language) -> UiTexts {
             Language::De => "Webhook-URLs und Auth-Tokens werden Windows-DPAPI-verschlüsselt gespeichert und landen niemals im Klartext in der config.toml. API-Payload-Doku: docs/ALERT_API.md.",
             Language::Fr => "Les URLs webhook et jetons sont chiffrés via Windows DPAPI et ne sont jamais enregistrés en clair dans config.toml. Doc API : docs/ALERT_API.md.",
             Language::En => "Webhook URLs and auth tokens are encrypted via Windows DPAPI and never stored in plain text in config.toml. API payload docs: docs/ALERT_API.md.",
+        }
+        .into(),
+        bp_title: match lang {
+            Language::De => "Blueprint-Erkennung & Externe API (Optional)",
+            Language::Fr => "Détection de plans & API externe (Optionnel)",
+            Language::En => "Blueprint Detection & External API (Optional)",
+        }
+        .into(),
+        bp_desc: match lang {
+            Language::De => "Erkennt erhaltene Blueprints automatisch aus dem Star Citizen Game.log und protokolliert sie lokal.",
+            Language::Fr => "Détecte automatiquement les plans reçus depuis Game.log et les enregistre localement.",
+            Language::En => "Automatically detects received blueprints from Star Citizen's Game.log and logs them locally.",
+        }
+        .into(),
+        bp_history_title: match lang {
+            Language::De => "Erhaltene Blueprints",
+            Language::Fr => "Plans reçus",
+            Language::En => "Received Blueprints",
+        }
+        .into(),
+        bp_history_empty: match lang {
+            Language::De => "Noch keine Blueprints erkannt. Sobald du im Spiel einen Blueprint erhältst, erscheint er automatisch hier.",
+            Language::Fr => "Aucun plan détecté pour le moment. Dès que vous recevez un plan en jeu, il apparaîtra ici.",
+            Language::En => "No blueprints detected yet. As soon as you receive a blueprint in-game, it will appear here automatically.",
+        }
+        .into(),
+        bp_btn_refresh: match lang {
+            Language::De => "Aktualisieren",
+            Language::Fr => "Actualiser",
+            Language::En => "Refresh",
+        }
+        .into(),
+        bp_btn_clear: match lang {
+            Language::De => "Verlauf leeren",
+            Language::Fr => "Vider",
+            Language::En => "Clear",
+        }
+        .into(),
+        bp_sent_badge: match lang {
+            Language::De => "API gesendet",
+            Language::Fr => "API envoyée",
+            Language::En => "API sent",
+        }
+        .into(),
+        bp_enable_label: match lang {
+            Language::De => "Blueprint-Erkennung aktivieren",
+            Language::Fr => "Activer la détection de plans",
+            Language::En => "Enable Blueprint Detection",
+        }
+        .into(),
+        bp_enable_desc: match lang {
+            Language::De => "Überwacht das Game.log auf neue Blueprint-Drops und speichert sie dauerhaft in der Nachrichten-Liste.",
+            Language::Fr => "Surveille Game.log pour les nouveaux plans et les conserve dans la liste locale.",
+            Language::En => "Watches Game.log for new blueprint drops and persists them in the local list.",
+        }
+        .into(),
+        bp_api_enable_label: match lang {
+            Language::De => "Automatisch an externe API senden (Freiwillig / Opt-in)",
+            Language::Fr => "Envoyer automatiquement à une API externe (Opt-in)",
+            Language::En => "Automatically send to external API (Optional / Opt-in)",
+        }
+        .into(),
+        bp_api_enable_desc: match lang {
+            Language::De => "Sendet nur neu erkannte Live-Blueprints an aktivierte Endpunkte. Historische Log-Einträge beim Start werden nicht erneut gesendet.",
+            Language::Fr => "Envoie uniquement les nouveaux plans en direct aux destinations actives. L'historique au démarrage n'est jamais renvoyé.",
+            Language::En => "Sends only newly detected live blueprints to enabled endpoints. Historical log entries on startup are never re-sent.",
+        }
+        .into(),
+        bp_data_title: match lang {
+            Language::De => "Optionale Zusatzdaten für API-Payloads",
+            Language::Fr => "Données supplémentaires optionnelles pour l'API",
+            Language::En => "Optional extra fields for API payloads",
+        }
+        .into(),
+        bp_inc_player: match lang {
+            Language::De => "Spielername",
+            Language::Fr => "Nom du joueur",
+            Language::En => "Player Name",
+        }
+        .into(),
+        bp_inc_location: match lang {
+            Language::De => "System / Ort",
+            Language::Fr => "Système / Lieu",
+            Language::En => "System / Location",
+        }
+        .into(),
+        bp_inc_shard: match lang {
+            Language::De => "Shard / Region",
+            Language::Fr => "Shard / Région",
+            Language::En => "Shard / Region",
+        }
+        .into(),
+        bp_endpoints_title: match lang {
+            Language::De => "Externe API-Endpunkte",
+            Language::Fr => "Destinations API externes",
+            Language::En => "External API Endpoints",
+        }
+        .into(),
+        bp_endpoints_empty: match lang {
+            Language::De => "Noch kein Endpunkt konfiguriert. Füge optional einen Discord-Webhook oder eine eigene HTTP-API hinzu.",
+            Language::Fr => "Aucune destination configurée. Ajoutez un webhook Discord ou votre propre API HTTP si souhaité.",
+            Language::En => "No endpoints configured yet. Optionally add a Discord webhook or your own custom HTTP API.",
+        }
+        .into(),
+        bp_secret_hint: match lang {
+            Language::De => "URLs und Auth-Header werden Windows-DPAPI-verschlüsselt in blueprint_secrets.cred gespeichert (niemals im Klartext in der config.toml). API-Payload-Doku: docs/BLUEPRINT_API.md.",
+            Language::Fr => "Les URLs et en-têtes Auth sont chiffrés via Windows DPAPI dans blueprint_secrets.cred (jamais en clair dans config.toml). Doc API : docs/BLUEPRINT_API.md.",
+            Language::En => "URLs and auth headers are encrypted via Windows DPAPI in blueprint_secrets.cred (never stored in plain text in config.toml). API payload docs: docs/BLUEPRINT_API.md.",
+        }
+        .into(),
+        bp_add_discord: match lang {
+            Language::De => "+ Discord Webhook",
+            Language::Fr => "+ Webhook Discord",
+            Language::En => "+ Discord Webhook",
+        }
+        .into(),
+        bp_add_http: match lang {
+            Language::De => "+ Custom HTTP API",
+            Language::Fr => "+ API HTTP personnalisée",
+            Language::En => "+ Custom HTTP API",
+        }
+        .into(),
+        bp_ep_test: match lang {
+            Language::De => "Test-Blueprint senden",
+            Language::Fr => "Envoyer un test",
+            Language::En => "Send Test Blueprint",
         }
         .into(),
     }
@@ -1182,6 +1352,96 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         }
     }
 
+    // Blueprints
+    let bp_cfg = &st.config.blueprints;
+    let bp_items: Vec<BlueprintHistoryItem> = st
+        .bp_history
+        .iter()
+        .map(|ev| BlueprintHistoryItem {
+            name: ev.name.as_str().into(),
+            timestamp: ev.formatted_local_time().into(),
+            meta: ev.formatted_meta().into(),
+            api_sent: ev.api_dispatched,
+        })
+        .collect();
+    let bp_count = bp_items.len();
+    win.set_bp_history(ModelRc::new(VecModel::from(bp_items)));
+    win.set_bp_count_label(
+        if bp_count == 0 {
+            String::new()
+        } else {
+            format!("({bp_count})")
+        }
+        .into(),
+    );
+    win.set_bp_enabled(bp_cfg.enabled);
+    win.set_bp_api_enabled(bp_cfg.api_enabled);
+    win.set_bp_include_player(bp_cfg.include_player);
+    win.set_bp_include_location(bp_cfg.include_location);
+    win.set_bp_include_shard(bp_cfg.include_shard);
+    win.set_bp_ep_kind_options(to_string_model(["Discord Webhook", "Custom HTTP API"]));
+
+    let bp_ep_items: Vec<AlertEndpointItem> = bp_cfg
+        .endpoints
+        .iter()
+        .map(|ep| {
+            let kind_label = match ep.kind {
+                BlueprintEndpointKind::DiscordWebhook => "Discord",
+                BlueprintEndpointKind::CustomHttp => "HTTP API",
+            };
+            let has_secret = st
+                .bp_secrets
+                .get(&ep.id)
+                .is_some_and(|s| !s.webhook_url.trim().is_empty());
+            AlertEndpointItem {
+                name: ep.name.as_str().into(),
+                kind_label: kind_label.into(),
+                enabled: ep.enabled,
+                has_secret,
+            }
+        })
+        .collect();
+    win.set_bp_endpoints(ModelRc::new(VecModel::from(bp_ep_items)));
+    win.set_bp_selected_endpoint_index(st.bp_selected_endpoint_idx);
+
+    if st.bp_selected_endpoint_idx >= 0 {
+        if let Some(ep) = bp_cfg.endpoints.get(st.bp_selected_endpoint_idx as usize) {
+            if win.get_bp_ep_name().as_str() != ep.name {
+                win.set_bp_ep_name(ep.name.as_str().into());
+            }
+            win.set_bp_ep_kind_index(ep.kind.as_index());
+            win.set_bp_ep_enabled(ep.enabled);
+            let url_val = st
+                .bp_secrets
+                .get(&ep.id)
+                .map(|s| s.webhook_url.as_str())
+                .unwrap_or("");
+            if win.get_bp_ep_url().as_str() != url_val {
+                win.set_bp_ep_url(url_val.into());
+            }
+            if win.get_bp_ep_mention().as_str() != ep.mention {
+                win.set_bp_ep_mention(ep.mention.as_str().into());
+            }
+            let auth_val = st
+                .bp_secrets
+                .get(&ep.id)
+                .map(|s| s.auth_header.as_str())
+                .unwrap_or("");
+            if win.get_bp_ep_auth_header().as_str() != auth_val {
+                win.set_bp_ep_auth_header(auth_val.into());
+            }
+        }
+    }
+    if let Ok(guard) = st.bp_ep_test_status.lock() {
+        if let Some((msg, is_err)) = guard.as_ref() {
+            win.set_bp_ep_test_status(msg.as_str().into());
+            win.set_bp_ep_test_is_error(*is_err);
+        } else {
+            win.set_bp_ep_test_status("".into());
+            win.set_bp_ep_test_is_error(false);
+        }
+    }
+
     // General
     win.set_language_options(to_string_model([
         tr.settings_lang_auto,
@@ -1281,6 +1541,11 @@ fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCa
 
 /// Öffnet das Einstellungsfenster. Gibt `true` zurück, wenn gespeichert wurde.
 pub fn run_settings_window() -> bool {
+    run_settings_window_on_tab(0)
+}
+
+/// Öffnet das Einstellungsfenster direkt auf einem bestimmten Tab.
+pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
     let read_path = resolve_config_path();
     let write_path = resolve_writable_config_path();
     let config = Config::load(&read_path);
@@ -1288,6 +1553,7 @@ pub fn run_settings_window() -> bool {
     let Ok(win) = SettingsWindow::new() else {
         return false;
     };
+    win.set_active_tab(initial_tab);
     let icons = Rc::new(IconCache::load());
     let state = Rc::new(RefCell::new(SettingsState::new(config, write_path, false)));
 
@@ -1612,6 +1878,155 @@ pub fn run_settings_window() -> bool {
         }
     });
 
+    // Blueprints-Callbacks
+    bind!(on_refresh_blueprints, |st, _w| {
+        st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+    });
+    bind!(on_clear_blueprints, |st, _w| {
+        let mut store = BlueprintHistoryStore::load_default();
+        if let Err(err) = store.clear() {
+            st.error_msg = Some(err);
+        } else {
+            st.bp_history.clear();
+            st.error_msg = None;
+        }
+    });
+    bind!(on_toggle_bp_enabled, |st, _w, v| {
+        st.config.blueprints.enabled = v;
+    });
+    bind!(on_toggle_bp_api_enabled, |st, _w, v| {
+        st.config.blueprints.api_enabled = v;
+    });
+    bind!(on_toggle_bp_include_player, |st, _w, v| {
+        st.config.blueprints.include_player = v;
+    });
+    bind!(on_toggle_bp_include_location, |st, _w, v| {
+        st.config.blueprints.include_location = v;
+    });
+    bind!(on_toggle_bp_include_shard, |st, _w, v| {
+        st.config.blueprints.include_shard = v;
+    });
+    bind!(on_select_bp_endpoint, |st, _w, idx| {
+        st.bp_selected_endpoint_idx = idx;
+        if let Ok(mut g) = st.bp_ep_test_status.lock() {
+            *g = None;
+        }
+    });
+    bind!(on_add_bp_endpoint, |st, _w, kind_idx| {
+        let ep = match kind_idx {
+            1 => BlueprintEndpoint::new_custom_http("Custom HTTP API"),
+            _ => BlueprintEndpoint::new_discord("Discord Webhook"),
+        };
+        st.config.blueprints.endpoints.push(ep);
+        st.bp_selected_endpoint_idx = (st.config.blueprints.endpoints.len() as i32) - 1;
+        st.bp_secrets_dirty = true;
+        if let Ok(mut g) = st.bp_ep_test_status.lock() {
+            *g = None;
+        }
+    });
+    bind!(on_remove_bp_endpoint, |st, _w, idx| {
+        let idx_u = idx as usize;
+        if idx_u < st.config.blueprints.endpoints.len() {
+            let removed = st.config.blueprints.endpoints.remove(idx_u);
+            st.bp_secrets.remove(&removed.id);
+            st.bp_secrets_dirty = true;
+            if st.config.blueprints.endpoints.is_empty() {
+                st.bp_selected_endpoint_idx = -1;
+            } else if st.bp_selected_endpoint_idx >= st.config.blueprints.endpoints.len() as i32 {
+                st.bp_selected_endpoint_idx = (st.config.blueprints.endpoints.len() as i32) - 1;
+            }
+            if let Ok(mut g) = st.bp_ep_test_status.lock() {
+                *g = None;
+            }
+        }
+    });
+    bind!(on_bp_ep_name_edited, |st, _w, val| {
+        let idx = st.bp_selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.blueprints.endpoints.get_mut(idx) {
+            ep.name = val.to_string();
+        }
+    });
+    bind!(on_bp_ep_kind_selected, |st, _w, idx| {
+        let sel = st.bp_selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.blueprints.endpoints.get_mut(sel) {
+            ep.kind = BlueprintEndpointKind::from_index(idx);
+            st.bp_secrets_dirty = true;
+        }
+    });
+    bind!(on_bp_ep_enabled_toggled, |st, _w, v| {
+        let idx = st.bp_selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.blueprints.endpoints.get_mut(idx) {
+            ep.enabled = v;
+        }
+    });
+    bind!(on_bp_ep_url_edited, |st, _w, val| {
+        let idx = st.bp_selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.blueprints.endpoints.get(idx) {
+            let id = ep.id.clone();
+            st.bp_secrets.entry(id).or_default().webhook_url = val.to_string();
+            st.bp_secrets_dirty = true;
+        }
+    });
+    bind!(on_bp_ep_mention_edited, |st, _w, val| {
+        let idx = st.bp_selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.blueprints.endpoints.get_mut(idx) {
+            ep.mention = val.to_string();
+        }
+    });
+    bind!(on_bp_ep_auth_edited, |st, _w, val| {
+        if let Some(ep) = st
+            .config
+            .blueprints
+            .endpoints
+            .get(st.bp_selected_endpoint_idx as usize)
+        {
+            let id = ep.id.clone();
+            st.bp_secrets.entry(id).or_default().auth_header = val.to_string();
+            st.bp_secrets_dirty = true;
+        }
+    });
+    bind!(on_test_bp_endpoint, |st, _w| {
+        if let Some(ep) = st
+            .config
+            .blueprints
+            .endpoints
+            .get(st.bp_selected_endpoint_idx as usize)
+            .cloned()
+        {
+            let secret = st.bp_secrets.get(&ep.id).cloned();
+            let bp_cfg = st.config.blueprints.clone();
+            let lang = st.active_language();
+            let slot = Arc::clone(&st.bp_ep_test_status);
+            if let Ok(mut g) = slot.lock() {
+                let sending_msg = match lang {
+                    Language::De => "Sende Test-Blueprint...",
+                    Language::Fr => "Envoi du test...",
+                    Language::En => "Sending test blueprint...",
+                };
+                *g = Some((sending_msg.to_string(), false));
+            }
+            thread::spawn(move || {
+                let ev = BlueprintEvent::sample_test_event();
+                let res = blueprints::dispatch_to_endpoint(
+                    &ep,
+                    secret.as_ref(),
+                    &ev,
+                    &bp_cfg,
+                    lang,
+                    true,
+                );
+                if let Ok(mut g) = slot.lock() {
+                    let msg = if res.ok {
+                        format!("✓ {}", res.detail)
+                    } else {
+                        format!("✗ {}", res.detail)
+                    };
+                    *g = Some((msg, !res.ok));
+                }
+            });
+        }
+    });
+
     bind!(on_select_language, |st, _w, idx| {
         st.config.language = match idx {
             1 => "de",
@@ -1706,6 +2121,13 @@ pub fn run_settings_window() -> bool {
         let weak = win.as_weak();
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
             if let Some(w) = weak.upgrade() {
+                {
+                    let mut st_mut = st_rc.borrow_mut();
+                    st_mut.bp_refresh_tick = st_mut.bp_refresh_tick.wrapping_add(1);
+                    if w.get_active_tab() == 5 && st_mut.bp_refresh_tick % 5 == 0 {
+                        st_mut.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+                    }
+                }
                 let st = st_rc.borrow();
                 sync_settings_ui(&w, &st, &icons_rc);
             }

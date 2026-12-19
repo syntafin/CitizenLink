@@ -1,6 +1,6 @@
 # Downed Alerts – Custom HTTP & Webhook API Dokumentation
 
-Diese Dokumentation beschreibt das JSON-Payload-Schema (Schema-Version `1`), das **Star Citizen Presence** an konfigurierte **Custom HTTP / Orga-API**-Endpunkte sendet, sowie das Verhalten bei **Discord Webhooks**.
+Diese Dokumentation beschreibt das JSON-Payload-Schema (Schema-Version `1`), das **CitizenLink** an konfigurierte **Custom HTTP / Orga-API**-Endpunkte sendet, sowie das Verhalten bei **Discord Webhooks**.
 
 ---
 

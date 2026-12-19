@@ -47,6 +47,13 @@ export struct AlertEndpointItem {
     has-secret: bool,
 }
 
+export struct BlueprintHistoryItem {
+    name: string,
+    timestamp: string,
+    meta: string,
+    api-sent: bool,
+}
+
 export struct UiTexts {
     window-title: string,
     onboarding-title: string,
@@ -56,6 +63,7 @@ export struct UiTexts {
     nav-telemetry: string,
     nav-privacy: string,
     nav-alerts: string,
+    nav-blueprints: string,
     nav-general: string,
 
     // Footer
@@ -199,6 +207,29 @@ export struct UiTexts {
     alerts-ep-test: string,
     alerts-ep-delete: string,
     alerts-secret-hint: string,
+
+    // Blueprints tab
+    bp-title: string,
+    bp-desc: string,
+    bp-history-title: string,
+    bp-history-empty: string,
+    bp-btn-refresh: string,
+    bp-btn-clear: string,
+    bp-sent-badge: string,
+    bp-enable-label: string,
+    bp-enable-desc: string,
+    bp-api-enable-label: string,
+    bp-api-enable-desc: string,
+    bp-data-title: string,
+    bp-inc-player: string,
+    bp-inc-location: string,
+    bp-inc-shard: string,
+    bp-endpoints-title: string,
+    bp-endpoints-empty: string,
+    bp-secret-hint: string,
+    bp-add-discord: string,
+    bp-add-http: string,
+    bp-ep-test: string,
 }
 
 export component Card inherits Rectangle {

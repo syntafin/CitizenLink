@@ -1,9 +1,9 @@
 [package]
-name = "star-citizen-presence"
+name = "citizenlink"
 version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Discord Rich Presence for Star Citizen based on Game.log"
+description = "Star Citizen companion tray app for Discord Rich Presence, live telemetry, downed SOS alerts, and log integrations"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }

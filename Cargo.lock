@@ -752,6 +752,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "citizenlink"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "ctrlc",
+ "discord-rich-presence",
+ "image",
+ "regex",
+ "sc-telemetry-client",
+ "sc-telemetry-mock",
+ "sc-telemetry-proto",
+ "self-replace",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "tokio",
+ "toml 0.8.2",
+ "tray-icon",
+ "ureq",
+ "windows-sys 0.59.0",
+ "winit",
+ "winreg",
+ "winresource",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4679,33 +4706,6 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
-
-[[package]]
-name = "star-citizen-presence"
-version = "0.3.0"
-dependencies = [
- "chrono",
- "ctrlc",
- "discord-rich-presence",
- "image",
- "regex",
- "sc-telemetry-client",
- "sc-telemetry-mock",
- "sc-telemetry-proto",
- "self-replace",
- "serde",
- "serde_json",
- "slint",
- "slint-build",
- "tokio",
- "toml 0.8.2",
- "tray-icon",
- "ureq",
- "windows-sys 0.59.0",
- "winit",
- "winreg",
- "winresource",
-]
 
 [[package]]
 name = "static_assertions"

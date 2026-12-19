@@ -1,4 +1,5 @@
 use crate::alerts::DownedAlertConfig;
+use crate::blueprints::BlueprintConfig;
 use crate::layout::{PresenceBlock, PresenceLayout};
 use crate::telemetry::DEFAULT_TELEMETRY_PORT;
 use serde::{Deserialize, Serialize};
@@ -80,6 +81,10 @@ pub struct Config {
     // Automatische Downed-Notrufe
     #[serde(default)]
     pub downed_alerts: DownedAlertConfig,
+
+    // Blueprint-Erkennung & optionale externe API
+    #[serde(default)]
+    pub blueprints: BlueprintConfig,
 }
 
 fn default_discord_app_id() -> String {
@@ -143,6 +148,7 @@ impl Default for Config {
             show_debug_perf: false,
             layout: PresenceLayout::default(),
             downed_alerts: DownedAlertConfig::default(),
+            blueprints: BlueprintConfig::default(),
         }
     }
 }
@@ -217,9 +223,62 @@ impl Config {
     }
 }
 
-fn appdata_config_path() -> Option<PathBuf> {
+pub const APPDATA_DIR_NAME: &str = "CitizenLink";
+pub const LEGACY_APPDATA_DIR_NAME: &str = "StarCitizenPresence";
+
+pub fn appdata_dir() -> Option<PathBuf> {
     env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("StarCitizenPresence").join("config.toml"))
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir).join(APPDATA_DIR_NAME))
+}
+
+pub fn legacy_appdata_dir() -> Option<PathBuf> {
+    env::var_os("APPDATA")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir).join(LEGACY_APPDATA_DIR_NAME))
+}
+
+/// Copies existing files from `%APPDATA%\StarCitizenPresence` into `%APPDATA%\CitizenLink`
+/// without overwriting any newer CitizenLink files or deleting the legacy backup.
+pub fn migrate_legacy_appdata() {
+    let (Some(legacy), Some(current)) = (legacy_appdata_dir(), appdata_dir()) else {
+        return;
+    };
+    migrate_legacy_appdata_between(&legacy, &current);
+}
+
+fn migrate_legacy_appdata_between(legacy_dir: &Path, current_dir: &Path) {
+    if !legacy_dir.is_dir() {
+        return;
+    }
+    const FILES_TO_MIGRATE: &[&str] = &[
+        "config.toml",
+        "telemetry.cred",
+        "alert_secrets.cred",
+        "active_alert.json",
+    ];
+    let mut dir_ready = current_dir.is_dir();
+    for file_name in FILES_TO_MIGRATE {
+        let src = legacy_dir.join(file_name);
+        let dst = current_dir.join(file_name);
+        if src.is_file() && !dst.exists() {
+            if !dir_ready {
+                if fs::create_dir_all(current_dir).is_err() {
+                    return;
+                }
+                dir_ready = true;
+            }
+            let _ = fs::copy(&src, &dst);
+        }
+    }
+}
+
+fn appdata_config_path() -> Option<PathBuf> {
+    appdata_dir().map(|dir| dir.join("config.toml"))
+}
+
+fn legacy_appdata_config_path() -> Option<PathBuf> {
+    legacy_appdata_dir().map(|dir| dir.join("config.toml"))
 }
 
 fn exe_config_path() -> Option<PathBuf> {
@@ -229,7 +288,7 @@ fn exe_config_path() -> Option<PathBuf> {
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(".scp_write_test");
+    let probe = dir.join(".citizenlink_write_test");
     if fs::write(&probe, b"").is_ok() {
         let _ = fs::remove_file(&probe);
         true
@@ -247,6 +306,11 @@ pub fn resolve_config_path() -> PathBuf {
     if let Some(appdata) = appdata_config_path() {
         if appdata.exists() {
             return appdata;
+        }
+    }
+    if let Some(legacy_appdata) = legacy_appdata_config_path() {
+        if legacy_appdata.exists() {
+            return legacy_appdata;
         }
     }
     PathBuf::from("config.toml")
@@ -338,6 +402,7 @@ mod tests {
             show_debug_perf: true,
             layout: PresenceLayout::from_preset(LayoutPreset::DetailedPilot),
             downed_alerts: DownedAlertConfig::default(),
+            blueprints: BlueprintConfig::default(),
         };
         cfg.layout.mark_custom();
 
@@ -380,5 +445,33 @@ mod tests {
         assert!(!loaded.show_crime_stat);
         assert_eq!(loaded.layout.preset, LayoutPreset::Standard);
         assert_eq!(loaded.unknown_vehicle_mode, UnknownVehicleMode::Fallback);
+    }
+
+    #[test]
+    fn migrates_legacy_appdata_without_overwriting_existing_files() {
+        let base = env::temp_dir().join("citizenlink_migration_test");
+        let legacy = base.join("StarCitizenPresence");
+        let current = base.join("CitizenLink");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&current).unwrap();
+
+        fs::write(legacy.join("config.toml"), "preferred_env = \"PTU\"\n").unwrap();
+        fs::write(legacy.join("telemetry.cred"), b"legacy-cred").unwrap();
+        fs::write(current.join("config.toml"), "preferred_env = \"LIVE\"\n").unwrap();
+
+        migrate_legacy_appdata_between(&legacy, &current);
+
+        assert_eq!(
+            fs::read_to_string(current.join("config.toml")).unwrap(),
+            "preferred_env = \"LIVE\"\n"
+        );
+        assert_eq!(
+            fs::read(current.join("telemetry.cred")).unwrap(),
+            b"legacy-cred"
+        );
+        assert!(legacy.join("telemetry.cred").exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

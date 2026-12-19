@@ -72,7 +72,7 @@ fn kind_label(kind: EndpointKind, lang: Language) -> &'static str {
 fn build_texts(lang: Language) -> DownedAlertTexts {
     match lang {
         Language::De => DownedAlertTexts {
-            window_title: "Notruf senden? – Star Citizen Presence".into(),
+            window_title: "Notruf senden? – CitizenLink".into(),
             header_title: "Du bist bewusstlos!".into(),
             header_subtitle: "Möchtest du einen automatischen Notruf an deine ausgewählten Endpunkte senden?".into(),
             test_badge: "TEST".into(),
@@ -95,7 +95,7 @@ fn build_texts(lang: Language) -> DownedAlertTexts {
             btn_dismiss: "Ignorieren (Esc)".into(),
         },
         Language::Fr => DownedAlertTexts {
-            window_title: "Envoyer un SOS ? – Star Citizen Presence".into(),
+            window_title: "Envoyer un SOS ? – CitizenLink".into(),
             header_title: "Vous êtes inconscient !".into(),
             header_subtitle: "Voulez-vous envoyer un appel de détresse automatique vers les destinations choisies ?".into(),
             test_badge: "TEST".into(),
@@ -118,7 +118,7 @@ fn build_texts(lang: Language) -> DownedAlertTexts {
             btn_dismiss: "Ignorer (Échap)".into(),
         },
         Language::En => DownedAlertTexts {
-            window_title: "Send Distress Call? – Star Citizen Presence".into(),
+            window_title: "Send Distress Call? – CitizenLink".into(),
             header_title: "You are incapacitated!".into(),
             header_subtitle: "Would you like to send an automatic distress call to your configured endpoints?".into(),
             test_badge: "TEST".into(),
