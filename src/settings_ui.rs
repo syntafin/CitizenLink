@@ -1,3 +1,6 @@
+use crate::alerts::{
+    dispatch_to_endpoint, AlertEndpoint, DownedContext, EndpointKind, EndpointSecret, ThreatTag,
+};
 use crate::autostart;
 use crate::config::{
     discover_sc_base_dirs, resolve_config_path, resolve_writable_config_path, Config,
@@ -118,6 +121,12 @@ struct SettingsState {
 
     preview_scenario: PreviewScenario,
     use_live_preview: bool,
+
+    // Downed Alerts
+    alert_secrets: HashMap<String, EndpointSecret>,
+    alert_secrets_dirty: bool,
+    selected_endpoint_idx: i32,
+    ep_test_status: Arc<Mutex<Option<(String, bool)>>>,
 }
 
 impl SettingsState {
@@ -137,6 +146,12 @@ impl SettingsState {
 
         let live_telemetry =
             TelemetryClient::start(config.use_telemetry, config.telemetry_port, stored_pass);
+        let alert_secrets = secret_store::load_alert_secrets();
+        let selected_endpoint_idx = if config.downed_alerts.endpoints.is_empty() {
+            -1
+        } else {
+            0
+        };
 
         Self {
             config,
@@ -157,6 +172,10 @@ impl SettingsState {
             live_telemetry,
             preview_scenario: PreviewScenario::QuantumFlight,
             use_live_preview: true,
+            alert_secrets,
+            alert_secrets_dirty: false,
+            selected_endpoint_idx,
+            ep_test_status: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -230,6 +249,21 @@ impl SettingsState {
                 self.passphrase_originally_set = true;
             }
             self.passphrase_dirty = false;
+        }
+
+        if self.alert_secrets_dirty {
+            // Nur Secrets für noch existierende Endpunkte behalten
+            let valid_ids: std::collections::HashSet<&str> = self
+                .config
+                .downed_alerts
+                .endpoints
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect();
+            self.alert_secrets
+                .retain(|k, _| valid_ids.contains(k.as_str()));
+            secret_store::save_alert_secrets(&self.alert_secrets)?;
+            self.alert_secrets_dirty = false;
         }
 
         self.config.setup_completed = true;
@@ -464,6 +498,12 @@ fn build_ui_texts(lang: Language) -> UiTexts {
         nav_layout: tr.settings_tab_layout.into(),
         nav_telemetry: tr.settings_tab_telemetry.into(),
         nav_privacy: tr.settings_tab_privacy.into(),
+        nav_alerts: match lang {
+            Language::De => "Notrufe (SOS)",
+            Language::Fr => "Alertes (SOS)",
+            Language::En => "Alerts (SOS)",
+        }
+        .into(),
         nav_general: tr.settings_tab_general.into(),
         btn_defaults: tr.settings_reset.into(),
         btn_close: btn_close.into(),
@@ -548,6 +588,166 @@ fn build_ui_texts(lang: Language) -> UiTexts {
         btn_next: tr.onboarding_next.into(),
         btn_finish: tr.onboarding_finish.into(),
         skip_telemetry_hint: tr.onboarding_skip_telemetry.into(),
+        alerts_title: match lang {
+            Language::De => "Automatische Notrufe (Downed Alerts)",
+            Language::Fr => "Alertes automatiques (Inconscient)",
+            Language::En => "Automatic Distress Alerts (Downed)",
+        }
+        .into(),
+        alerts_desc: match lang {
+            Language::De => "Öffnet ein eigenes Always-on-Top-Fenster, sobald du im Spiel bewusstlos wirst, um schnell einen Notruf zu senden. Für beste Darstellung Star Citizen im Borderless-Modus spielen.",
+            Language::Fr => "Ouvre une fenêtre dédiée toujours au premier plan dès que vous êtes inconscient afin d'envoyer un SOS. Jouez en mode fenêtré sans bordure pour un affichage optimal.",
+            Language::En => "Opens a dedicated always-on-top window when you become incapacitated to quickly send a distress beacon. Play Star Citizen in Borderless Windowed mode for best visibility.",
+        }
+        .into(),
+        alerts_enable_label: match lang {
+            Language::De => "Downed-Notruf-Popup aktivieren",
+            Language::Fr => "Activer la fenêtre d'alerte SOS",
+            Language::En => "Enable Downed Alert popup",
+        }
+        .into(),
+        alerts_enable_desc: match lang {
+            Language::De => "Erkennt über die Telemetrie, wenn du bewusstlos (incapacitated) wirst.",
+            Language::Fr => "Détecte via la télémétrie lorsque vous devenez inconscient.",
+            Language::En => "Detects via telemetry when you become incapacitated.",
+        }
+        .into(),
+        alerts_pu_only_label: match lang {
+            Language::De => "Nur im Persistent Universe auslösen",
+            Language::Fr => "Uniquement dans l'Univers Persistant",
+            Language::En => "Only trigger in Persistent Universe",
+        }
+        .into(),
+        alerts_pu_only_desc: match lang {
+            Language::De => "Ignoriert Arena Commander, damit dort keine ungewollten Popups erscheinen.",
+            Language::Fr => "Ignore Arena Commander pour éviter les popups indésirables.",
+            Language::En => "Ignores Arena Commander to avoid unwanted popups.",
+        }
+        .into(),
+        alerts_resolve_label: match lang {
+            Language::De => "Notruf bei Tod / Wiederbelebung aufheben",
+            Language::Fr => "Annuler l'alerte si mort / réanimé",
+            Language::En => "Resolve alert on death / revive",
+        }
+        .into(),
+        alerts_resolve_desc: match lang {
+            Language::De => "Entfernt das Discord-Embed (mit Hinweis) bzw. sendet ein Resolved-Event, wenn du stirbst oder geheilt wirst.",
+            Language::Fr => "Supprime l'embed Discord (avec note) ou envoie un événement résolu si vous mourez ou êtes réanimé.",
+            Language::En => "Replaces the Discord embed with a status notice and sends a resolved event when you die or are revived.",
+        }
+        .into(),
+        alerts_data_title: match lang {
+            Language::De => "Mitgesendete Telemetrie-Daten",
+            Language::Fr => "Données de télémétrie incluses",
+            Language::En => "Included Telemetry Data",
+        }
+        .into(),
+        alerts_inc_shard: match lang {
+            Language::De => "Region & Shard",
+            Language::Fr => "Région & Shard",
+            Language::En => "Region & Shard",
+        }
+        .into(),
+        alerts_inc_cs: "CrimeStat".into(),
+        alerts_inc_env: match lang {
+            Language::De => "Umgebung / O2",
+            Language::Fr => "Environnement / O2",
+            Language::En => "Environment / O2",
+        }
+        .into(),
+        alerts_inc_contract: match lang {
+            Language::De => "Aktive Mission",
+            Language::Fr => "Mission active",
+            Language::En => "Active Contract",
+        }
+        .into(),
+        alerts_endpoints_title: match lang {
+            Language::De => "Konfigurierte Endpunkte",
+            Language::Fr => "Destinations configurées",
+            Language::En => "Configured Endpoints",
+        }
+        .into(),
+        alerts_endpoints_empty: match lang {
+            Language::De => "Noch keine Endpunkte angelegt. Füge unten einen Discord-Webhook, eine eigene Orga-API oder Medrunners hinzu.",
+            Language::Fr => "Aucune destination configurée. Ajoutez un webhook Discord, une API personnalisée ou Medrunners ci-dessous.",
+            Language::En => "No endpoints configured yet. Add a Discord webhook, custom org API, or Medrunners below.",
+        }
+        .into(),
+        alerts_add_discord: "+ Discord Webhook".into(),
+        alerts_add_http: "+ Custom HTTP API".into(),
+        alerts_add_medrunners: "+ Medrunners (Portal)".into(),
+        alerts_btn_preview_popup: match lang {
+            Language::De => "Popup testen",
+            Language::Fr => "Tester le popup",
+            Language::En => "Test Popup",
+        }
+        .into(),
+        alerts_ep_name: match lang {
+            Language::De => "Name",
+            Language::Fr => "Nom",
+            Language::En => "Name",
+        }
+        .into(),
+        alerts_ep_kind: match lang {
+            Language::De => "Typ",
+            Language::Fr => "Type",
+            Language::En => "Type",
+        }
+        .into(),
+        alerts_ep_url_webhook: match lang {
+            Language::De => "Webhook / API URL (verschlüsselt gespeichert)",
+            Language::Fr => "URL Webhook / API (stockée chiffrée)",
+            Language::En => "Webhook / API URL (stored encrypted)",
+        }
+        .into(),
+        alerts_ep_url_portal: match lang {
+            Language::De => "Web-Portal URL (wird im Browser geöffnet)",
+            Language::Fr => "URL du portail Web (ouvert dans le navigateur)",
+            Language::En => "Web Portal URL (opened in browser)",
+        }
+        .into(),
+        alerts_ep_mention: match lang {
+            Language::De => "Discord Mention (optional)",
+            Language::Fr => "Mention Discord (optionnel)",
+            Language::En => "Discord Mention (optional)",
+        }
+        .into(),
+        alerts_ep_auth: match lang {
+            Language::De => "Authorization-Header (optional, verschlüsselt)",
+            Language::Fr => "En-tête Authorization (optionnel, chiffré)",
+            Language::En => "Authorization Header (optional, encrypted)",
+        }
+        .into(),
+        alerts_ep_enabled: match lang {
+            Language::De => "Aktiv",
+            Language::Fr => "Actif",
+            Language::En => "Enabled",
+        }
+        .into(),
+        alerts_ep_default: match lang {
+            Language::De => "Standardmäßig vorausgewählt",
+            Language::Fr => "Sélectionné par défaut",
+            Language::En => "Pre-selected by default",
+        }
+        .into(),
+        alerts_ep_test: match lang {
+            Language::De => "Test senden",
+            Language::Fr => "Envoyer un test",
+            Language::En => "Send Test",
+        }
+        .into(),
+        alerts_ep_delete: match lang {
+            Language::De => "Löschen",
+            Language::Fr => "Supprimer",
+            Language::En => "Delete",
+        }
+        .into(),
+        alerts_secret_hint: match lang {
+            Language::De => "Webhook-URLs und Auth-Tokens werden Windows-DPAPI-verschlüsselt gespeichert und landen niemals im Klartext in der config.toml. API-Payload-Doku: docs/ALERT_API.md.",
+            Language::Fr => "Les URLs webhook et jetons sont chiffrés via Windows DPAPI et ne sont jamais enregistrés en clair dans config.toml. Doc API : docs/ALERT_API.md.",
+            Language::En => "Webhook URLs and auth tokens are encrypted via Windows DPAPI and never stored in plain text in config.toml. API payload docs: docs/ALERT_API.md.",
+        }
+        .into(),
     }
 }
 
@@ -843,6 +1043,95 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
     // Privacy
     win.set_privacy_toggles(build_privacy_toggles(&st.config, tr));
 
+    // Alerts
+    let alerts_cfg = &st.config.downed_alerts;
+    win.set_alerts_enabled(alerts_cfg.enabled);
+    win.set_alerts_only_pu(alerts_cfg.only_in_pu);
+    win.set_alerts_resolve_dead(alerts_cfg.resolve_on_dead);
+    win.set_alerts_include_shard(alerts_cfg.include_shard);
+    win.set_alerts_include_cs(alerts_cfg.include_crimestat);
+    win.set_alerts_include_env(alerts_cfg.include_environment);
+    win.set_alerts_include_contract(alerts_cfg.include_contract);
+
+    win.set_ep_kind_options(to_string_model([
+        "Discord Webhook",
+        "Custom HTTP API",
+        match lang {
+            Language::De => "Web-Portal + Kopie",
+            Language::Fr => "Portail Web + Copie",
+            Language::En => "Web Portal + Copy",
+        },
+    ]));
+
+    let ep_items: Vec<AlertEndpointItem> = alerts_cfg
+        .endpoints
+        .iter()
+        .map(|ep| {
+            let kind_label = match ep.kind {
+                EndpointKind::DiscordWebhook => "Discord",
+                EndpointKind::CustomHttp => "HTTP API",
+                EndpointKind::WebPortal => "Web Portal",
+            };
+            let has_secret = match ep.kind {
+                EndpointKind::WebPortal => !ep.portal_url.trim().is_empty(),
+                _ => st
+                    .alert_secrets
+                    .get(&ep.id)
+                    .is_some_and(|s| !s.webhook_url.trim().is_empty()),
+            };
+            AlertEndpointItem {
+                name: ep.name.as_str().into(),
+                kind_label: kind_label.into(),
+                enabled: ep.enabled,
+                has_secret,
+            }
+        })
+        .collect();
+    win.set_alert_endpoints(ModelRc::new(VecModel::from(ep_items)));
+    win.set_selected_endpoint_index(st.selected_endpoint_idx);
+
+    if st.selected_endpoint_idx >= 0 {
+        if let Some(ep) = alerts_cfg.endpoints.get(st.selected_endpoint_idx as usize) {
+            if win.get_ep_name().as_str() != ep.name {
+                win.set_ep_name(ep.name.as_str().into());
+            }
+            win.set_ep_kind_index(ep.kind.as_index());
+            win.set_ep_enabled(ep.enabled);
+            win.set_ep_selected_default(ep.selected_by_default);
+            let url_val = match ep.kind {
+                EndpointKind::WebPortal => ep.portal_url.as_str(),
+                _ => st
+                    .alert_secrets
+                    .get(&ep.id)
+                    .map(|s| s.webhook_url.as_str())
+                    .unwrap_or(""),
+            };
+            if win.get_ep_url().as_str() != url_val {
+                win.set_ep_url(url_val.into());
+            }
+            if win.get_ep_mention().as_str() != ep.mention {
+                win.set_ep_mention(ep.mention.as_str().into());
+            }
+            let auth_val = st
+                .alert_secrets
+                .get(&ep.id)
+                .map(|s| s.auth_header.as_str())
+                .unwrap_or("");
+            if win.get_ep_auth_header().as_str() != auth_val {
+                win.set_ep_auth_header(auth_val.into());
+            }
+        }
+    }
+    if let Ok(guard) = st.ep_test_status.lock() {
+        if let Some((msg, is_err)) = guard.as_ref() {
+            win.set_ep_test_status(msg.as_str().into());
+            win.set_ep_test_is_error(*is_err);
+        } else {
+            win.set_ep_test_status("".into());
+            win.set_ep_test_is_error(false);
+        }
+    }
+
     // General
     win.set_language_options(to_string_model([
         tr.settings_lang_auto,
@@ -1096,6 +1385,162 @@ pub fn run_settings_window() -> bool {
 
     bind!(on_toggle_privacy, |st, _w, id, checked| {
         apply_privacy_toggle(&mut st.config, id, checked);
+    });
+
+    // Alerts callbacks
+    bind!(on_toggle_alerts_enabled, |st, _w, v| {
+        st.config.downed_alerts.enabled = v;
+    });
+    bind!(on_toggle_alerts_only_pu, |st, _w, v| {
+        st.config.downed_alerts.only_in_pu = v;
+    });
+    bind!(on_toggle_alerts_resolve_dead, |st, _w, v| {
+        st.config.downed_alerts.resolve_on_dead = v;
+    });
+    bind!(on_toggle_alerts_include_shard, |st, _w, v| {
+        st.config.downed_alerts.include_shard = v;
+    });
+    bind!(on_toggle_alerts_include_cs, |st, _w, v| {
+        st.config.downed_alerts.include_crimestat = v;
+    });
+    bind!(on_toggle_alerts_include_env, |st, _w, v| {
+        st.config.downed_alerts.include_environment = v;
+    });
+    bind!(on_toggle_alerts_include_contract, |st, _w, v| {
+        st.config.downed_alerts.include_contract = v;
+    });
+    bind!(on_select_alert_endpoint, |st, _w, idx| {
+        st.selected_endpoint_idx = idx;
+        if let Ok(mut g) = st.ep_test_status.lock() {
+            *g = None;
+        }
+    });
+    bind!(on_add_alert_endpoint, |st, _w, kind_preset| {
+        let ep = match kind_preset {
+            1 => {
+                let mut e = AlertEndpoint::new_discord("Orga API");
+                e.kind = EndpointKind::CustomHttp;
+                e
+            }
+            2 => AlertEndpoint::new_web_portal("Medrunners", "https://portal.medrunner.space"),
+            _ => AlertEndpoint::new_discord("Orga Discord"),
+        };
+        st.config.downed_alerts.endpoints.push(ep);
+        st.selected_endpoint_idx = (st.config.downed_alerts.endpoints.len() as i32) - 1;
+        if let Ok(mut g) = st.ep_test_status.lock() {
+            *g = None;
+        }
+    });
+    bind!(on_remove_alert_endpoint, |st, _w, idx| {
+        let i = idx as usize;
+        if i < st.config.downed_alerts.endpoints.len() {
+            let removed = st.config.downed_alerts.endpoints.remove(i);
+            st.alert_secrets.remove(&removed.id);
+            st.alert_secrets_dirty = true;
+            let len = st.config.downed_alerts.endpoints.len() as i32;
+            if len == 0 {
+                st.selected_endpoint_idx = -1;
+            } else if st.selected_endpoint_idx >= len {
+                st.selected_endpoint_idx = len - 1;
+            }
+            if let Ok(mut g) = st.ep_test_status.lock() {
+                *g = None;
+            }
+        }
+    });
+    bind!(on_ep_name_edited, |st, _w, val| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get_mut(idx) {
+            ep.name = val.to_string();
+        }
+    });
+    bind!(on_ep_kind_selected, |st, _w, kind_idx| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get_mut(idx) {
+            ep.kind = EndpointKind::from_index(kind_idx);
+        }
+    });
+    bind!(on_ep_enabled_toggled, |st, _w, v| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get_mut(idx) {
+            ep.enabled = v;
+        }
+    });
+    bind!(on_ep_default_toggled, |st, _w, v| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get_mut(idx) {
+            ep.selected_by_default = v;
+        }
+    });
+    bind!(on_ep_url_edited, |st, _w, val| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get_mut(idx) {
+            if ep.kind == EndpointKind::WebPortal {
+                ep.portal_url = val.to_string();
+            } else {
+                let id = ep.id.clone();
+                st.alert_secrets
+                    .entry(id)
+                    .or_default()
+                    .webhook_url = val.to_string();
+                st.alert_secrets_dirty = true;
+            }
+        }
+    });
+    bind!(on_ep_mention_edited, |st, _w, val| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get_mut(idx) {
+            ep.mention = val.to_string();
+        }
+    });
+    bind!(on_ep_auth_edited, |st, _w, val| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get(idx) {
+            let id = ep.id.clone();
+            st.alert_secrets
+                .entry(id)
+                .or_default()
+                .auth_header = val.to_string();
+            st.alert_secrets_dirty = true;
+        }
+    });
+    bind!(on_test_alert_endpoint, |st, _w| {
+        let idx = st.selected_endpoint_idx as usize;
+        if let Some(ep) = st.config.downed_alerts.endpoints.get(idx).cloned() {
+            let secret = st.alert_secrets.get(&ep.id).cloned();
+            let lang = st.active_language();
+            let slot = Arc::clone(&st.ep_test_status);
+            if let Ok(mut g) = slot.lock() {
+                let sending_msg = match lang {
+                    Language::De => "Sende Test-Notruf...",
+                    Language::Fr => "Envoi du test...",
+                    Language::En => "Sending test alert...",
+                };
+                *g = Some((sending_msg.to_string(), false));
+            }
+            thread::spawn(move || {
+                let ctx = DownedContext::sample_test_context();
+                let tags = vec![ThreatTag::NpcHostiles];
+                let res = dispatch_to_endpoint(&ep, secret.as_ref(), &ctx, &tags, "Test", lang);
+                if let Ok(mut g) = slot.lock() {
+                    let msg = if res.ok {
+                        format!("✓ {}", res.message)
+                    } else {
+                        format!("✗ {}", res.message)
+                    };
+                    *g = Some((msg, !res.ok));
+                }
+            });
+        }
+    });
+    bind!(on_preview_downed_popup, |st, _w| {
+        // Vor dem Vorschau-Test kurz speichern, falls Änderungen vorhanden sind, damit das Test-Popup die aktuellen Endpunkte sieht
+        let _ = st.save_all();
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe)
+                .arg("--test-downed-alert")
+                .spawn();
+        }
     });
 
     bind!(on_select_language, |st, _w, idx| {

@@ -5,9 +5,9 @@ use crate::layout::{
     SmallImageMode, SmallTextMode, TimerMode,
 };
 use crate::telemetry::{
-    ContractTelemetry, CrewRole, DebugTelemetry, GameSessionState, LocationTelemetry,
-    LocomotionState, MasterMode, OperatorMode, QuantumState, QuantumTelemetry, TelemetrySnapshot,
-    VehicleKind, VehicleTelemetry,
+    ActorVitalState, ContractTelemetry, CrewRole, DebugTelemetry, GameSessionState,
+    LocationTelemetry, LocomotionState, MasterMode, OperatorMode, QuantumState, QuantumTelemetry,
+    TelemetrySnapshot, VehicleKind, VehicleTelemetry,
 };
 use std::fmt;
 use std::time::Instant;
@@ -837,6 +837,7 @@ pub fn build_preview_fixture(
         crime_stat: 0,
         uec_balance: Some(4_250_000),
         is_downed: false,
+        vital_state: ActorVitalState::Alive,
         low_health: false,
         low_oxygen: false,
         breathable_atmosphere: true,

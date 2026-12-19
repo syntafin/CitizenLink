@@ -1,8 +1,11 @@
+use crate::alerts::EndpointSecret;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 
 const CRED_FILE_NAME: &str = "telemetry.cred";
+const ALERT_SECRETS_FILE_NAME: &str = "alert_secrets.cred";
 #[cfg(target_os = "windows")]
 const DPAPI_ENTROPY: &[u8] = b"StarCitizenPresence.TelemetryPassphrase.v1";
 
@@ -63,6 +66,57 @@ pub fn clear_passphrase() -> Result<(), String> {
             .map_err(|e| format!("Konnte gespeicherte Passphrase nicht entfernen: {e}"))?;
     }
     Ok(())
+}
+
+pub fn alert_secrets_file_path() -> PathBuf {
+    if let Ok(appdata) = env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata)
+                .join("StarCitizenPresence")
+                .join(ALERT_SECRETS_FILE_NAME);
+        }
+    }
+    PathBuf::from(ALERT_SECRETS_FILE_NAME)
+}
+
+pub fn load_alert_secrets() -> HashMap<String, EndpointSecret> {
+    let path = alert_secrets_file_path();
+    let Ok(encrypted) = fs::read(&path) else {
+        return HashMap::new();
+    };
+    if encrypted.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(plain) = unprotect_bytes(&encrypted) else {
+        return HashMap::new();
+    };
+    serde_json::from_slice(&plain).unwrap_or_default()
+}
+
+pub fn save_alert_secrets(secrets: &HashMap<String, EndpointSecret>) -> Result<(), String> {
+    let cleaned: HashMap<&String, &EndpointSecret> = secrets
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let path = alert_secrets_file_path();
+    if cleaned.is_empty() {
+        if path.exists() {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Konnte gespeicherte Notruf-Secrets nicht entfernen: {e}"))?;
+        }
+        return Ok(());
+    }
+    let json = serde_json::to_vec(&cleaned)
+        .map_err(|e| format!("Konnte Notruf-Secrets nicht serialisieren: {e}"))?;
+    let protected = protect_bytes(&json)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Konnte Ordner für Zugangsdaten nicht erstellen: {e}"))?;
+        }
+    }
+    fs::write(&path, protected)
+        .map_err(|e| format!("Konnte verschlüsselte Notruf-Secrets nicht speichern: {e}"))
 }
 
 #[cfg(target_os = "windows")]

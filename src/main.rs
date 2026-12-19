@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alerts;
 mod autostart;
 mod config;
 mod discord;
+mod downed_ui;
 mod i18n;
 mod layout;
 mod log_watcher;
@@ -15,6 +17,7 @@ mod telemetry_setup;
 mod updater;
 mod wizard;
 
+use crate::alerts::{DownedContext, DownedTrigger, DownedTriggerEvent};
 use crate::config::{resolve_config_path, resolve_writable_config_path, Config};
 use crate::discord::DiscordClient;
 use crate::i18n::Language;
@@ -77,6 +80,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
             secret_store::load_passphrase(),
         );
         let mut last_tel_state: Option<TelemetryConnectionState> = None;
+        let mut downed_trigger = DownedTrigger::default();
 
         let mut last_process_check = Instant::now() - Duration::from_secs(10);
         let mut game_running = true;
@@ -109,6 +113,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 );
                 watcher = LogWatcher::new();
                 state.reset();
+                downed_trigger.reset();
                 discord.close();
                 discord = DiscordClient::new(config.discord_app_id.clone());
             }
@@ -154,6 +159,33 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                     let lang = Language::from_config_str(&config.language);
                     let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
                     discord.update(&rendered);
+
+                    if let Some(ref s) = snap {
+                        if let Some(ev) = downed_trigger.update(&state, s, &config.downed_alerts) {
+                            match ev {
+                                DownedTriggerEvent::BecameIncapacitated(ctx) => {
+                                    alerts::clear_dismiss_signal();
+                                    let _ = proxy.send_event(AppEvent::PlayerDowned(ctx));
+                                }
+                                DownedTriggerEvent::Resolved(resolution) => {
+                                    alerts::write_dismiss_signal(resolution);
+                                    if config.downed_alerts.resolve_on_dead {
+                                        if let Some(record) = alerts::take_active_alert() {
+                                            thread::spawn(move || {
+                                                let secrets = secret_store::load_alert_secrets();
+                                                alerts::resolve_active_alert(
+                                                    &record,
+                                                    &secrets,
+                                                    resolution,
+                                                    lang,
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -196,6 +228,7 @@ struct TrayApp {
     worker: Option<WorkerState>,
     updating: Arc<AtomicBool>,
     settings_open: Arc<AtomicBool>,
+    downed_alert_open: Arc<AtomicBool>,
     proxy: winit::event_loop::EventLoopProxy<AppEvent>,
     config_path: PathBuf,
     lang: Language,
@@ -206,6 +239,7 @@ enum AppEvent {
     Menu(MenuEvent),
     SettingsSaved,
     TelemetryStateChanged(TelemetryConnectionState),
+    PlayerDowned(DownedContext),
 }
 
 impl TrayApp {
@@ -324,6 +358,7 @@ impl TrayApp {
             worker: Some(worker),
             updating: Arc::new(AtomicBool::new(false)),
             settings_open: Arc::new(AtomicBool::new(false)),
+            downed_alert_open: Arc::new(AtomicBool::new(false)),
             proxy,
             config_path,
             lang,
@@ -445,6 +480,28 @@ impl ApplicationHandler<AppEvent> for TrayApp {
             AppEvent::TelemetryStateChanged(state) => {
                 self.last_telemetry_state = state;
                 self.update_telemetry_tray_label();
+                return;
+            }
+            AppEvent::PlayerDowned(ctx) => {
+                if self.downed_alert_open.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let open_flag = Arc::clone(&self.downed_alert_open);
+                thread::spawn(move || {
+                    if let Ok(ctx_path) = alerts::write_context_temp_file(&ctx) {
+                        if let Ok(exe) = env::current_exe() {
+                            if let Ok(mut child) = Command::new(exe)
+                                .arg("--downed-alert")
+                                .arg(&ctx_path)
+                                .spawn()
+                            {
+                                let _ = child.wait();
+                            }
+                        }
+                        let _ = std::fs::remove_file(&ctx_path);
+                    }
+                    open_flag.store(false, Ordering::SeqCst);
+                });
                 return;
             }
         };
@@ -631,6 +688,19 @@ fn main() {
     if args.iter().any(|a| a == "--onboarding") {
         let saved = settings_ui::run_onboarding_window();
         std::process::exit(if saved { 0 } else { 2 });
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--downed-alert") {
+        if let Some(ctx_arg) = args.get(pos + 1) {
+            let path = PathBuf::from(ctx_arg);
+            if let Ok(ctx) = alerts::read_context_file(&path) {
+                downed_ui::run_downed_alert_window(ctx);
+            }
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--test-downed-alert") {
+        downed_ui::run_downed_alert_window(DownedContext::sample_test_context());
+        return;
     }
     if args.iter().any(|a| a == "--install-autostart") {
         if let Err(err) = autostart::set_enabled(true) {

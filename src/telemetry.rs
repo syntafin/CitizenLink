@@ -90,6 +90,14 @@ pub enum VehicleKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActorVitalState {
+    #[default]
+    Alive,
+    Incapacitated,
+    Dead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuantumState {
     #[default]
     Unknown,
@@ -188,6 +196,7 @@ pub struct TelemetrySnapshot {
     pub crime_stat: u32,
     pub uec_balance: Option<i64>,
     pub is_downed: bool,
+    pub vital_state: ActorVitalState,
     pub low_health: bool,
     pub low_oxygen: bool,
     pub breathable_atmosphere: bool,
@@ -213,6 +222,7 @@ impl Default for TelemetrySnapshot {
             crime_stat: 0,
             uec_balance: None,
             is_downed: false,
+            vital_state: ActorVitalState::Alive,
             low_health: false,
             low_oxygen: false,
             breathable_atmosphere: true,
@@ -274,11 +284,17 @@ impl TelemetrySnapshot {
         if let Some(events_frame) = &frame.events {
             for ev in &events_frame.events {
                 match GameEventType::try_from(ev.r#type).ok() {
-                    Some(GameEventType::ActorDead | GameEventType::ActorDowned) => {
+                    Some(GameEventType::ActorDowned) => {
                         self.is_downed = true;
+                        self.vital_state = ActorVitalState::Incapacitated;
+                    }
+                    Some(GameEventType::ActorDead) => {
+                        self.is_downed = true;
+                        self.vital_state = ActorVitalState::Dead;
                     }
                     Some(GameEventType::ActorSpawn | GameEventType::ActorRespawn) => {
                         self.is_downed = false;
+                        self.vital_state = ActorVitalState::Alive;
                     }
                     _ => {}
                 }
@@ -374,6 +390,7 @@ impl TelemetrySnapshot {
                             self.is_downed = true;
                         } else if ratio > 0.5 && self.is_downed {
                             self.is_downed = false;
+                            self.vital_state = ActorVitalState::Alive;
                         }
                     }
                 }

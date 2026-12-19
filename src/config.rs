@@ -1,3 +1,4 @@
+use crate::alerts::DownedAlertConfig;
 use crate::layout::{PresenceBlock, PresenceLayout};
 use crate::telemetry::DEFAULT_TELEMETRY_PORT;
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,10 @@ pub struct Config {
     // Modulares Presence-Layout
     #[serde(default)]
     pub layout: PresenceLayout,
+
+    // Automatische Downed-Notrufe
+    #[serde(default)]
+    pub downed_alerts: DownedAlertConfig,
 }
 
 fn default_discord_app_id() -> String {
@@ -126,6 +131,7 @@ impl Default for Config {
             show_balance_auec: false,
             show_debug_perf: false,
             layout: PresenceLayout::default(),
+            downed_alerts: DownedAlertConfig::default(),
         }
     }
 }
@@ -319,6 +325,7 @@ mod tests {
             show_balance_auec: true,
             show_debug_perf: true,
             layout: PresenceLayout::from_preset(LayoutPreset::DetailedPilot),
+            downed_alerts: DownedAlertConfig::default(),
         };
         cfg.layout.mark_custom();
 

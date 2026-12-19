@@ -1,9 +1,10 @@
-import { Button, Switch, ComboBox, ScrollView, AboutSlint } from "std-widgets.slint";
+import { Button, Switch, ComboBox, LineEdit, ScrollView, AboutSlint } from "std-widgets.slint";
 import {
     Theme,
     BlockItem,
     ChannelStatus,
     ToggleItem,
+    AlertEndpointItem,
     UiTexts,
     Card,
     SectionTitle,
@@ -15,8 +16,22 @@ import {
     PassphraseSection,
     ScDirsSection,
 } from "common.slint";
+import {
+    AlertEndpointChoice,
+    DownedAlertTexts,
+    DownedAlertWindow,
+} from "downed_alert.slint";
 
-export { BlockItem, ChannelStatus, ToggleItem, UiTexts }
+export {
+    BlockItem,
+    ChannelStatus,
+    ToggleItem,
+    AlertEndpointItem,
+    UiTexts,
+    AlertEndpointChoice,
+    DownedAlertTexts,
+    DownedAlertWindow,
+}
 
 component BlockSlotList inherits Rectangle {
     in property <string> title;
@@ -187,6 +202,27 @@ export component SettingsWindow inherits Window {
     // Privacy properties
     in property <[ToggleItem]> privacy-toggles;
 
+    // Alerts properties
+    in-out property <bool> alerts-enabled;
+    in-out property <bool> alerts-only-pu;
+    in-out property <bool> alerts-resolve-dead;
+    in-out property <bool> alerts-include-shard;
+    in-out property <bool> alerts-include-cs;
+    in-out property <bool> alerts-include-env;
+    in-out property <bool> alerts-include-contract;
+    in property <[AlertEndpointItem]> alert-endpoints;
+    in-out property <int> selected-endpoint-index: -1;
+    in-out property <string> ep-name;
+    in-out property <int> ep-kind-index;
+    in property <[string]> ep-kind-options;
+    in-out property <bool> ep-enabled;
+    in-out property <bool> ep-selected-default;
+    in-out property <string> ep-url;
+    in-out property <string> ep-mention;
+    in-out property <string> ep-auth-header;
+    in property <string> ep-test-status;
+    in property <bool> ep-test-is-error;
+
     // General properties
     in property <[string]> language-options;
     in-out property <int> language-index;
@@ -221,6 +257,26 @@ export component SettingsWindow inherits Window {
     callback refresh-cfg();
 
     callback toggle-privacy(int, bool);
+
+    callback toggle-alerts-enabled(bool);
+    callback toggle-alerts-only-pu(bool);
+    callback toggle-alerts-resolve-dead(bool);
+    callback toggle-alerts-include-shard(bool);
+    callback toggle-alerts-include-cs(bool);
+    callback toggle-alerts-include-env(bool);
+    callback toggle-alerts-include-contract(bool);
+    callback select-alert-endpoint(int);
+    callback add-alert-endpoint(int);
+    callback remove-alert-endpoint(int);
+    callback ep-name-edited(string);
+    callback ep-kind-selected(int);
+    callback ep-enabled-toggled(bool);
+    callback ep-default-toggled(bool);
+    callback ep-url-edited(string);
+    callback ep-mention-edited(string);
+    callback ep-auth-edited(string);
+    callback test-alert-endpoint();
+    callback preview-downed-popup();
 
     callback select-language(int);
     callback select-env(int);
@@ -286,6 +342,11 @@ export component SettingsWindow inherits Window {
                         label: root.tr.nav-privacy;
                         active: root.active-tab == 2;
                         clicked => { root.active-tab = 2; }
+                    }
+                    NavItem {
+                        label: root.tr.nav-alerts;
+                        active: root.active-tab == 4;
+                        clicked => { root.active-tab = 4; }
                     }
                     NavItem {
                         label: root.tr.nav-general;
@@ -786,6 +847,293 @@ export component SettingsWindow inherits Window {
 
                                 AboutSlint {
                                     preferred-height: 54px;
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 4: Automatische Notrufe (Downed Alerts)
+                    if root.active-tab == 4 : VerticalLayout {
+                        spacing: 16px;
+
+                        Card {
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    SectionTitle { text: root.tr.alerts-title; }
+                                    MutedText { text: root.tr.alerts-desc; }
+                                }
+
+                                Button {
+                                    text: root.tr.alerts-btn-preview-popup;
+                                    height: 32px;
+                                    clicked => { root.preview-downed-popup(); }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            SettingToggleRow {
+                                label: root.tr.alerts-enable-label;
+                                description: root.tr.alerts-enable-desc;
+                                checked <=> root.alerts-enabled;
+                                toggled(v) => { root.toggle-alerts-enabled(v); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            SettingToggleRow {
+                                label: root.tr.alerts-pu-only-label;
+                                description: root.tr.alerts-pu-only-desc;
+                                checked <=> root.alerts-only-pu;
+                                toggled(v) => { root.toggle-alerts-only-pu(v); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            SettingToggleRow {
+                                label: root.tr.alerts-resolve-label;
+                                description: root.tr.alerts-resolve-desc;
+                                checked <=> root.alerts-resolve-dead;
+                                toggled(v) => { root.toggle-alerts-resolve-dead(v); }
+                            }
+                        }
+
+                        // Daten-Filter für Notrufe
+                        Card {
+                            SectionTitle { text: root.tr.alerts-data-title; }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ChoicePill {
+                                    label: root.tr.alerts-inc-shard;
+                                    selected: root.alerts-include-shard;
+                                    clicked => { root.toggle-alerts-include-shard(!root.alerts-include-shard); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.alerts-inc-cs;
+                                    selected: root.alerts-include-cs;
+                                    clicked => { root.toggle-alerts-include-cs(!root.alerts-include-cs); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.alerts-inc-env;
+                                    selected: root.alerts-include-env;
+                                    clicked => { root.toggle-alerts-include-env(!root.alerts-include-env); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.alerts-inc-contract;
+                                    selected: root.alerts-include-contract;
+                                    clicked => { root.toggle-alerts-include-contract(!root.alerts-include-contract); }
+                                }
+                            }
+                        }
+
+                        // Endpunkte-Verwaltung
+                        Card {
+                            SectionTitle { text: root.tr.alerts-endpoints-title; }
+                            MutedText { text: root.tr.alerts-secret-hint; }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button {
+                                    text: root.tr.alerts-add-discord;
+                                    height: 30px;
+                                    clicked => { root.add-alert-endpoint(0); }
+                                }
+                                Button {
+                                    text: root.tr.alerts-add-http;
+                                    height: 30px;
+                                    clicked => { root.add-alert-endpoint(1); }
+                                }
+                                Button {
+                                    text: root.tr.alerts-add-medrunners;
+                                    height: 30px;
+                                    clicked => { root.add-alert-endpoint(2); }
+                                }
+                            }
+
+                            if root.alert-endpoints.length == 0 : MutedText {
+                                text: root.tr.alerts-endpoints-empty;
+                            }
+
+                            for ep[idx] in root.alert-endpoints : Rectangle {
+                                background: idx == root.selected-endpoint-index ? Theme.accent-bg : #1b1e23;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: idx == root.selected-endpoint-index ? Theme.accent : Theme.border-subtle;
+                                height: 42px;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        Rectangle {
+                                            width: 8px;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: ep.enabled ? Theme.status-ok : Theme.text-muted;
+                                        }
+
+                                        Text {
+                                            text: ep.name;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: "(" + ep.kind-label + ")";
+                                            font-size: 12px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Button {
+                                        text: "×";
+                                        width: 30px;
+                                        height: 26px;
+                                        clicked => { root.remove-alert-endpoint(idx); }
+                                    }
+                                }
+
+                                TouchArea {
+                                    width: parent.width - 44px;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-alert-endpoint(idx); }
+                                }
+                            }
+
+                            // Detail-Editor für ausgewählten Endpunkt
+                            if root.selected-endpoint-index >= 0 && root.selected-endpoint-index < root.alert-endpoints.length : Rectangle {
+                                background: #1b1e23;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 10px;
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            Text { text: root.tr.alerts-ep-name; font-size: 12px; color: Theme.text-secondary; }
+                                            LineEdit {
+                                                text <=> root.ep-name;
+                                                edited(v) => { root.ep-name-edited(v); }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            width: 200px;
+                                            spacing: 4px;
+                                            Text { text: root.tr.alerts-ep-kind; font-size: 12px; color: Theme.text-secondary; }
+                                            ComboBox {
+                                                model: root.ep-kind-options;
+                                                current-index <=> root.ep-kind-index;
+                                                selected(_) => { root.ep-kind-selected(self.current-index); }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: root.ep-kind-index == 2 ? root.tr.alerts-ep-url-portal : root.tr.alerts-ep-url-webhook;
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                        }
+                                        LineEdit {
+                                            text <=> root.ep-url;
+                                            input-type: root.ep-kind-index == 2 ? InputType.text : InputType.password;
+                                            placeholder-text: root.ep-kind-index == 2 ? "https://portal.medrunner.space" : "https://discord.com/api/webhooks/...";
+                                            edited(v) => { root.ep-url-edited(v); }
+                                        }
+                                    }
+
+                                    if root.ep-kind-index == 0 : VerticalLayout {
+                                        spacing: 4px;
+                                        Text { text: root.tr.alerts-ep-mention; font-size: 12px; color: Theme.text-secondary; }
+                                        LineEdit {
+                                            text <=> root.ep-mention;
+                                            placeholder-text: "<@&ROLE_ID> oder @here";
+                                            edited(v) => { root.ep-mention-edited(v); }
+                                        }
+                                    }
+
+                                    if root.ep-kind-index == 1 : VerticalLayout {
+                                        spacing: 4px;
+                                        Text { text: root.tr.alerts-ep-auth; font-size: 12px; color: Theme.text-secondary; }
+                                        LineEdit {
+                                            text <=> root.ep-auth-header;
+                                            input-type: InputType.password;
+                                            placeholder-text: "Bearer ...";
+                                            edited(v) => { root.ep-auth-edited(v); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 16px;
+                                        alignment: space-between;
+
+                                        HorizontalLayout {
+                                            spacing: 16px;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Switch {
+                                                    checked <=> root.ep-enabled;
+                                                    toggled => { root.ep-enabled-toggled(self.checked); }
+                                                }
+                                                Text {
+                                                    text: root.tr.alerts-ep-enabled;
+                                                    font-size: 12px;
+                                                    color: Theme.text-primary;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Switch {
+                                                    checked <=> root.ep-selected-default;
+                                                    toggled => { root.ep-default-toggled(self.checked); }
+                                                }
+                                                Text {
+                                                    text: root.tr.alerts-ep-default;
+                                                    font-size: 12px;
+                                                    color: Theme.text-primary;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: root.tr.alerts-ep-test;
+                                            height: 28px;
+                                            clicked => { root.test-alert-endpoint(); }
+                                        }
+                                    }
+
+                                    if root.ep-test-status != "" : Text {
+                                        text: root.ep-test-status;
+                                        font-size: 12px;
+                                        color: root.ep-test-is-error ? Theme.status-err : Theme.status-ok;
+                                        wrap: word-wrap;
+                                    }
                                 }
                             }
                         }

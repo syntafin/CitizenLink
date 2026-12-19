@@ -40,6 +40,13 @@ export struct ToggleItem {
     checked: bool,
 }
 
+export struct AlertEndpointItem {
+    name: string,
+    kind-label: string,
+    enabled: bool,
+    has-secret: bool,
+}
+
 export struct UiTexts {
     window-title: string,
     onboarding-title: string,
@@ -48,6 +55,7 @@ export struct UiTexts {
     nav-layout: string,
     nav-telemetry: string,
     nav-privacy: string,
+    nav-alerts: string,
     nav-general: string,
 
     // Footer
@@ -149,6 +157,38 @@ export struct UiTexts {
     btn-next: string,
     btn-finish: string,
     skip-telemetry-hint: string,
+
+    // Alerts tab
+    alerts-title: string,
+    alerts-desc: string,
+    alerts-enable-label: string,
+    alerts-enable-desc: string,
+    alerts-pu-only-label: string,
+    alerts-pu-only-desc: string,
+    alerts-resolve-label: string,
+    alerts-resolve-desc: string,
+    alerts-data-title: string,
+    alerts-inc-shard: string,
+    alerts-inc-cs: string,
+    alerts-inc-env: string,
+    alerts-inc-contract: string,
+    alerts-endpoints-title: string,
+    alerts-endpoints-empty: string,
+    alerts-add-discord: string,
+    alerts-add-http: string,
+    alerts-add-medrunners: string,
+    alerts-btn-preview-popup: string,
+    alerts-ep-name: string,
+    alerts-ep-kind: string,
+    alerts-ep-url-webhook: string,
+    alerts-ep-url-portal: string,
+    alerts-ep-mention: string,
+    alerts-ep-auth: string,
+    alerts-ep-enabled: string,
+    alerts-ep-default: string,
+    alerts-ep-test: string,
+    alerts-ep-delete: string,
+    alerts-secret-hint: string,
 }
 
 export component Card inherits Rectangle {

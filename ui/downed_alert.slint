@@ -1,0 +1,433 @@
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, Card, ChoicePill } from "common.slint";
+
+export struct AlertEndpointChoice {
+    id: string,
+    name: string,
+    kind-label: string,
+    selected: bool,
+}
+
+export struct DownedAlertTexts {
+    window-title: string,
+    header-title: string,
+    header-subtitle: string,
+    test-badge: string,
+    summary-pilot: string,
+    summary-location: string,
+    summary-server: string,
+    summary-crimestat: string,
+    summary-contract: string,
+    endpoints-title: string,
+    endpoints-empty: string,
+    threats-title: string,
+    threat-safe: string,
+    threat-npc: string,
+    threat-pvp: string,
+    threat-no-o2: string,
+    note-label: string,
+    note-placeholder: string,
+    btn-send: string,
+    btn-sending: string,
+    btn-dismiss: string,
+}
+
+export component DownedAlertWindow inherits Window {
+    in property <DownedAlertTexts> tr;
+    in property <bool> is-test: false;
+    in property <string> countdown-text: "";
+
+    in property <string> pilot-text: "";
+    in property <string> location-text: "";
+    in property <string> server-text: "";
+    in property <string> crimestat-text: "";
+    in property <string> contract-text: "";
+
+    in property <[AlertEndpointChoice]> endpoints;
+    in property <bool> tag-safe: false;
+    in property <bool> tag-npc: false;
+    in property <bool> tag-pvp: false;
+    in property <bool> tag-no-o2: false;
+    in-out property <string> note-text: "";
+
+    in property <bool> sending: false;
+    in property <bool> can-send: false;
+    in property <string> status-text: "";
+    in property <bool> status-is-error: false;
+
+    callback toggle-endpoint(int);
+    callback toggle-threat(int);
+    callback note-edited(string);
+    callback send-clicked();
+    callback dismiss-clicked();
+
+    title: root.tr.window-title;
+    icon: @image-url("../images/app_icon.png");
+    background: Theme.bg-window;
+    always-on-top: true;
+    preferred-width: 490px;
+    preferred-height: 560px;
+    min-width: 440px;
+    min-height: 460px;
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss-clicked();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Alarm-Header
+            Rectangle {
+                background: #3a181c;
+                border-width: 0px;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: "🚨";
+                                font-size: 18px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.tr.header-title;
+                                font-size: 17px;
+                                font-weight: 700;
+                                color: #ff8a8a;
+                                vertical-alignment: center;
+                            }
+
+                            if root.is-test : Rectangle {
+                                background: #4a3a14;
+                                border-radius: 4px;
+                                height: 22px;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    Text {
+                                        text: root.tr.test-badge;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: Theme.status-warn;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.countdown-text != "" : Text {
+                            text: root.countdown-text;
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: root.tr.header-subtitle;
+                        font-size: 13px;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: #6b2930;
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    // Telemetrie-Zusammenfassung
+                    Card {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+
+                            if root.pilot-text != "" : HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.tr.summary-pilot;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    min-width: 96px;
+                                }
+                                Text {
+                                    text: root.pilot-text;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if root.location-text != "" : HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.tr.summary-location;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    min-width: 96px;
+                                }
+                                Text {
+                                    text: root.location-text;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            if root.server-text != "" : HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.tr.summary-server;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    min-width: 96px;
+                                }
+                                Text {
+                                    text: root.server-text;
+                                    font-size: 12px;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if root.crimestat-text != "" : HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.tr.summary-crimestat;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    min-width: 96px;
+                                }
+                                Text {
+                                    text: root.crimestat-text;
+                                    font-size: 12px;
+                                    color: Theme.status-warn;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if root.contract-text != "" : HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.tr.summary-contract;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    min-width: 96px;
+                                }
+                                Text {
+                                    text: root.contract-text;
+                                    font-size: 12px;
+                                    color: Theme.text-secondary;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+
+                    // Endpunkte auswählen
+                    Card {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            Text {
+                                text: root.tr.endpoints-title;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+
+                            if root.endpoints.length == 0 : Text {
+                                text: root.tr.endpoints-empty;
+                                font-size: 12px;
+                                color: Theme.status-warn;
+                                wrap: word-wrap;
+                            }
+
+                            for ep[idx] in root.endpoints : Rectangle {
+                                background: ep.selected ? Theme.accent-bg : #1b1e23;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: ep.selected ? Theme.accent : Theme.border-subtle;
+                                height: 38px;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        Text {
+                                            text: ep.selected ? "☑" : "☐";
+                                            font-size: 14px;
+                                            color: ep.selected ? Theme.accent : Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: ep.name;
+                                            font-size: 13px;
+                                            font-weight: ep.selected ? 600 : 400;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: ep.kind-label;
+                                        font-size: 11px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-endpoint(idx); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Gefahren-Tags & Notiz
+                    Card {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            Text {
+                                text: root.tr.threats-title;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill {
+                                    label: root.tr.threat-safe;
+                                    selected: root.tag-safe;
+                                    clicked => { root.toggle-threat(0); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.threat-npc;
+                                    selected: root.tag-npc;
+                                    clicked => { root.toggle-threat(1); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.threat-pvp;
+                                    selected: root.tag-pvp;
+                                    clicked => { root.toggle-threat(2); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.threat-no-o2;
+                                    selected: root.tag-no-o2;
+                                    clicked => { root.toggle-threat(3); }
+                                }
+                            }
+
+                            Text {
+                                text: root.tr.note-label;
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                            }
+
+                            LineEdit {
+                                text <=> root.note-text;
+                                placeholder-text: root.tr.note-placeholder;
+                                edited(v) => { root.note-edited(v); }
+                            }
+                        }
+                    }
+
+                    if root.status-text != "" : Rectangle {
+                        background: root.status-is-error ? #3a1d20 : #1b3324;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: root.status-is-error ? Theme.status-err : Theme.status-ok;
+
+                        HorizontalLayout {
+                            padding: 10px;
+                            Text {
+                                text: root.status-text;
+                                font-size: 12px;
+                                color: root.status-is-error ? Theme.status-err : Theme.status-ok;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+
+            // Footer
+            Rectangle {
+                height: 58px;
+                background: Theme.bg-sidebar;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    alignment: end;
+
+                    Button {
+                        text: root.tr.btn-dismiss;
+                        height: 34px;
+                        enabled: !root.sending;
+                        clicked => { root.dismiss-clicked(); }
+                    }
+
+                    Button {
+                        text: root.sending ? root.tr.btn-sending : root.tr.btn-send;
+                        primary: true;
+                        height: 34px;
+                        enabled: root.can-send && !root.sending;
+                        clicked => { root.send-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+}
