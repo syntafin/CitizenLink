@@ -38,7 +38,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
-const ICON_BYTES: &[u8] = include_bytes!("../images/STARCITIZEN_WHITE.png");
+const ICON_BYTES: &[u8] = include_bytes!("../images/app_icon.png");
 const AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 fn load_tray_icon() -> Icon {

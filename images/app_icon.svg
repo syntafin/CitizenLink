@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Dark charcoal rounded-square badge -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="#181A20" stroke="#2B303B" stroke-width="4"/>
+
+  <!-- Segmented Presence HUD Ring (r=148, center=256,256, 7° half-gap at 0/90/180/270°) -->
+  <!-- Top-Left Arc (SC Cyan) -->
+  <path d="M 109.1 238.0 A 148 148 0 0 1 238.0 109.1" fill="none" stroke="#4CC2FF" stroke-width="36" stroke-linecap="butt"/>
+  <!-- Bottom-Left Arc (SC Cyan) -->
+  <path d="M 238.0 402.9 A 148 148 0 0 1 109.1 274.0" fill="none" stroke="#4CC2FF" stroke-width="36" stroke-linecap="butt"/>
+  <!-- Top-Right Arc (Discord Blurple) -->
+  <path d="M 274.0 109.1 A 148 148 0 0 1 402.9 238.0" fill="none" stroke="#5865F2" stroke-width="36" stroke-linecap="butt"/>
+  <!-- Bottom-Right Arc (Discord Blurple) -->
+  <path d="M 402.9 274.0 A 148 148 0 0 1 274.0 402.9" fill="none" stroke="#5865F2" stroke-width="36" stroke-linecap="butt"/>
+
+  <!-- Centered 4-point navigation star -->
+  <polygon points="256,164 281,231 348,256 281,281 256,348 231,281 164,256 231,231" fill="#FFFFFF"/>
+
+  <!-- Discord Online Presence Dot with dark ring cutout -->
+  <circle cx="361" cy="361" r="46" fill="#181A20"/>
+  <circle cx="361" cy="361" r="32" fill="#23A55A"/>
+</svg>

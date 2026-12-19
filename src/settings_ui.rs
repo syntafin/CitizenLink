@@ -14,11 +14,16 @@ use crate::telemetry::{
 };
 use crate::telemetry_setup::{self, TelemetrySetupStatus};
 use crate::wizard;
-use eframe::egui;
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode as SlintTimerMode, VecModel};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
+
+slint::include_modules!();
 
 const SC_LOGO_BYTES: &[u8] = include_bytes!("../images/STARCITIZEN_WHITE.png");
 const MFR_ANVIL_BYTES: &[u8] = include_bytes!("../images/manufactures/anvil.png");
@@ -26,44 +31,82 @@ const MFR_AEGIS_BYTES: &[u8] = include_bytes!("../images/manufactures/aegis.png"
 const MFR_CRUSADER_BYTES: &[u8] = include_bytes!("../images/manufactures/crusader.png");
 const MFR_MISC_BYTES: &[u8] = include_bytes!("../images/manufactures/misc.png");
 
-// Star Citizen Cockpit Dark Palette
-const BG_CANVAS: egui::Color32 = egui::Color32::from_rgb(16, 20, 26);
-const BG_SURFACE: egui::Color32 = egui::Color32::from_rgb(23, 28, 36);
-const BG_DISCORD: egui::Color32 = egui::Color32::from_rgb(28, 31, 38);
-const BORDER_SUBTLE: egui::Color32 = egui::Color32::from_rgb(42, 50, 64);
-const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(230, 236, 244);
-const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(154, 166, 184);
-const ACCENT_BLUE: egui::Color32 = egui::Color32::from_rgb(56, 152, 216);
-const STATUS_OK: egui::Color32 = egui::Color32::from_rgb(76, 217, 132);
-const STATUS_WARN: egui::Color32 = egui::Color32::from_rgb(245, 178, 56);
-const STATUS_ERR: egui::Color32 = egui::Color32::from_rgb(238, 96, 96);
+const ALL_SCENARIOS: [PreviewScenario; 6] = [
+    PreviewScenario::QuantumFlight,
+    PreviewScenario::Mining,
+    PreviewScenario::ActiveContract,
+    PreviewScenario::Combat,
+    PreviewScenario::OnFootEva,
+    PreviewScenario::Downed,
+];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SettingsTab {
-    Layout,
-    Telemetry,
-    Privacy,
-    General,
+struct IconCache {
+    large: HashMap<&'static str, Image>,
+    small: HashMap<&'static str, Image>,
+    fallback_large: Image,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WindowMode {
-    Settings,
-    Onboarding { step: u8 },
+fn decode_resampled(bytes: &[u8], target_px: u32) -> Option<Image> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let resized = img.resize(target_px, target_px, image::imageops::FilterType::Lanczos3);
+    let rgba = resized.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), w, h);
+    Some(Image::from_rgba8(buf))
 }
 
-struct SettingsApp {
-    mode: WindowMode,
+impl IconCache {
+    fn load() -> Self {
+        let mut large = HashMap::new();
+        let mut small = HashMap::new();
+        let entries: [(&'static str, &[u8]); 5] = [
+            ("starcitizen_white", SC_LOGO_BYTES),
+            ("anvil", MFR_ANVIL_BYTES),
+            ("aegis", MFR_AEGIS_BYTES),
+            ("crusader", MFR_CRUSADER_BYTES),
+            ("misc", MFR_MISC_BYTES),
+        ];
+        for (key, bytes) in entries {
+            if let Some(img_l) = decode_resampled(bytes, 128) {
+                large.insert(key, img_l);
+            }
+            if let Some(img_s) = decode_resampled(bytes, 48) {
+                small.insert(key, img_s);
+            }
+        }
+        let fallback_large = large.get("starcitizen_white").cloned().unwrap_or_default();
+        Self {
+            large,
+            small,
+            fallback_large,
+        }
+    }
+
+    fn get_large(&self, key: &str) -> Image {
+        self.large
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| self.fallback_large.clone())
+    }
+
+    fn get_small(&self, key: &str) -> Image {
+        self.small
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| self.fallback_large.clone())
+    }
+}
+
+struct SettingsState {
     config: Config,
     autostart_enabled: bool,
     write_path: PathBuf,
-    tab: SettingsTab,
     saved: bool,
     error_msg: Option<String>,
+    status_msg: Option<String>,
     telemetry_status: TelemetrySetupStatus,
     telemetry_setup_applied: bool,
 
-    // Passphrase & Live-Telemetrie-Vorschau
     passphrase_input: String,
     passphrase_originally_set: bool,
     passphrase_dirty: bool,
@@ -73,16 +116,14 @@ struct SettingsApp {
     test_result: Arc<Mutex<Option<TelemetryTestOutcome>>>,
     live_telemetry: TelemetryClient,
 
-    // Vorschau-Steuerung & Texturen
     preview_scenario: PreviewScenario,
     use_live_preview: bool,
-    textures: HashMap<&'static str, egui::TextureHandle>,
 }
 
-impl SettingsApp {
-    fn new(config: Config, write_path: PathBuf, mode: WindowMode) -> Self {
+impl SettingsState {
+    fn new(config: Config, write_path: PathBuf, onboarding: bool) -> Self {
         let mut config = config;
-        if matches!(mode, WindowMode::Onboarding { .. }) {
+        if onboarding {
             let discovered = discover_sc_base_dirs();
             if !discovered.is_empty() {
                 config.sc_base_dirs = discovered;
@@ -98,13 +139,12 @@ impl SettingsApp {
             TelemetryClient::start(config.use_telemetry, config.telemetry_port, stored_pass);
 
         Self {
-            mode,
             config,
             autostart_enabled: autostart::is_enabled(),
             write_path,
-            tab: SettingsTab::Layout,
             saved: false,
             error_msg: None,
+            status_msg: None,
             telemetry_status,
             telemetry_setup_applied: false,
             passphrase_input,
@@ -117,30 +157,6 @@ impl SettingsApp {
             live_telemetry,
             preview_scenario: PreviewScenario::QuantumFlight,
             use_live_preview: true,
-            textures: HashMap::new(),
-        }
-    }
-
-    fn ensure_textures(&mut self, ctx: &egui::Context) {
-        if !self.textures.is_empty() {
-            return;
-        }
-        let entries: [(&'static str, &[u8]); 5] = [
-            ("starcitizen_white", SC_LOGO_BYTES),
-            ("anvil", MFR_ANVIL_BYTES),
-            ("aegis", MFR_AEGIS_BYTES),
-            ("crusader", MFR_CRUSADER_BYTES),
-            ("misc", MFR_MISC_BYTES),
-        ];
-        for (key, bytes) in entries {
-            if let Ok(img) = image::load_from_memory(bytes) {
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                let handle =
-                    ctx.load_texture(format!("icon_{key}"), color_image, egui::TextureOptions::LINEAR);
-                self.textures.insert(key, handle);
-            }
         }
     }
 
@@ -207,8 +223,9 @@ impl SettingsApp {
                 secret_store::clear_passphrase()?;
                 self.passphrase_originally_set = false;
             } else {
-                sc_telemetry_client::Passphrase::parse(trimmed)
-                    .map_err(|_| "Ungültige Passphrase (max. 128 druckbare ASCII-Zeichen).".to_string())?;
+                sc_telemetry_client::Passphrase::parse(trimmed).map_err(|_| {
+                    "Ungültige Passphrase (max. 128 druckbare ASCII-Zeichen).".to_string()
+                })?;
                 secret_store::save_passphrase(trimmed)?;
                 self.passphrase_originally_set = true;
             }
@@ -220,58 +237,61 @@ impl SettingsApp {
         autostart::set_enabled(self.autostart_enabled)?;
         Ok(())
     }
+
+    fn test_result_display(&self, tr: &Strings) -> (String, i32) {
+        if let Ok(guard) = self.test_result.lock() {
+            if let Some(outcome) = guard.as_ref() {
+                return match outcome {
+                    TelemetryTestOutcome::Connected { .. } => (tr.test_ok_prefix.to_string(), 1),
+                    TelemetryTestOutcome::MissingPassphrase => (tr.test_missing.to_string(), 2),
+                    TelemetryTestOutcome::InvalidPassphraseFormat => {
+                        (tr.test_invalid_format.to_string(), 3)
+                    }
+                    TelemetryTestOutcome::Unauthenticated => (tr.test_unauth.to_string(), 3),
+                    TelemetryTestOutcome::Unreachable => (tr.test_unreachable.to_string(), 2),
+                    TelemetryTestOutcome::OtherError(msg) => (msg.clone(), 3),
+                };
+            }
+        }
+        (String::new(), 0)
+    }
+
+    fn telemetry_status_display(&self, tr: &Strings) -> (String, i32, bool) {
+        match self.live_telemetry.connection_state() {
+            TelemetryConnectionState::Connected => (tr.conn_status_connected.to_string(), 1, true),
+            TelemetryConnectionState::Connecting => {
+                (tr.conn_status_connecting.to_string(), 2, false)
+            }
+            TelemetryConnectionState::Disabled => (tr.conn_status_disabled.to_string(), 0, false),
+            TelemetryConnectionState::MissingPassphrase => {
+                (tr.conn_status_missing_pass.to_string(), 2, false)
+            }
+            TelemetryConnectionState::Unauthenticated => {
+                (tr.conn_status_unauth.to_string(), 2, false)
+            }
+            TelemetryConnectionState::Disconnected => {
+                (tr.conn_status_offline.to_string(), 0, false)
+            }
+        }
+    }
 }
 
-fn apply_cockpit_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = BG_CANVAS;
-    visuals.panel_fill = BG_CANVAS;
-    visuals.faint_bg_color = BG_SURFACE;
-    visuals.extreme_bg_color = egui::Color32::from_rgb(12, 15, 20);
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.selection.bg_fill = ACCENT_BLUE;
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
-    visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(30, 37, 48);
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.inactive.rounding = egui::Rounding::same(5.0);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(40, 49, 64);
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT_BLUE);
-    visuals.widgets.hovered.rounding = egui::Rounding::same(5.0);
-    visuals.widgets.active.bg_fill = ACCENT_BLUE;
-    visuals.widgets.active.rounding = egui::Rounding::same(5.0);
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    ctx.set_style(style);
+fn block_id(block: PresenceBlock) -> i32 {
+    PresenceBlock::ALL
+        .iter()
+        .position(|&b| b == block)
+        .unwrap_or(0) as i32
 }
 
-fn card_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(BG_SURFACE)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .rounding(egui::Rounding::same(8.0))
-        .inner_margin(egui::Margin::same(12.0))
-}
-
-fn option_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, description: &str) -> bool {
-    let resp = ui.checkbox(value, egui::RichText::new(label).strong().color(TEXT_PRIMARY));
-    ui.indent(label, |ui| {
-        ui.label(egui::RichText::new(description).small().color(TEXT_MUTED));
-    });
-    ui.add_space(5.0);
-    resp.changed()
+fn block_from_id(id: i32) -> Option<PresenceBlock> {
+    PresenceBlock::ALL.get(id as usize).copied()
 }
 
 fn block_label(block: PresenceBlock, lang: Language) -> &'static str {
     match (block, lang) {
-        (PresenceBlock::ModeAndSystem, Language::De) => "Modus & System (PU: Stanton)",
-        (PresenceBlock::ModeAndSystem, Language::En) => "Mode & System (PU: Stanton)",
-        (PresenceBlock::ModeAndSystem, Language::Fr) => "Mode & Système (PU : Stanton)",
+        (PresenceBlock::ModeAndSystem, Language::De) => "Sternensystem (Stanton, Pyro, Nyx)",
+        (PresenceBlock::ModeAndSystem, Language::En) => "Star System (Stanton, Pyro, Nyx)",
+        (PresenceBlock::ModeAndSystem, Language::Fr) => "Système stellaire (Stanton, Pyro, Nyx)",
 
         (PresenceBlock::Location, Language::De) => "Aktueller Ort / Station",
         (PresenceBlock::Location, Language::En) => "Current Location / Station",
@@ -289,9 +309,9 @@ fn block_label(block: PresenceBlock, lang: Language) -> &'static str {
         (PresenceBlock::ShipAndRole, Language::En) => "Ship & Crew Role / On Foot / EVA",
         (PresenceBlock::ShipAndRole, Language::Fr) => "Vaisseau & Rôle / À pied / EVA",
 
-        (PresenceBlock::OperatorMode, Language::De) => "Tätigkeit (Mining, Salvage, Scan, …)",
-        (PresenceBlock::OperatorMode, Language::En) => "Activity (Mining, Salvage, Scan, …)",
-        (PresenceBlock::OperatorMode, Language::Fr) => "Activité (Minage, Récup., Scan, …)",
+        (PresenceBlock::OperatorMode, Language::De) => "Tätigkeit (Mining, Salvage, Scan, ...)",
+        (PresenceBlock::OperatorMode, Language::En) => "Activity (Mining, Salvage, Scan, ...)",
+        (PresenceBlock::OperatorMode, Language::Fr) => "Activité (Minage, Récup., Scan, ...)",
 
         (PresenceBlock::FlightAndQuantum, Language::De) => "Flugstatus & Quantum-Ziel / ETA",
         (PresenceBlock::FlightAndQuantum, Language::En) => "Flight Status & Quantum Dest / ETA",
@@ -350,1220 +370,951 @@ fn scenario_label(s: PreviewScenario, lang: Language) -> &'static str {
     }
 }
 
-impl eframe::App for SettingsApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.ensure_textures(ctx);
-        // Repaint regelmäßig für Live-Verbindungsstatus & Test-Ergebnis
-        ctx.request_repaint_after(std::time::Duration::from_millis(350));
+fn build_ui_texts(lang: Language) -> UiTexts {
+    let tr = lang.strings();
+    let (
+        blocks_hint,
+        hidden_title,
+        empty_slot_hint,
+        btn_to_l1,
+        btn_to_l2,
+        btn_add_l1,
+        btn_add_l2,
+        gate_disabled_hint,
+        preview_playing,
+        preview_live_badge,
+        preview_example_badge,
+        preview_use_live,
+        passphrase_placeholder,
+        privacy_subtitle,
+        about_title,
+        about_license,
+        btn_save,
+        btn_close,
+        saved_confirmation,
+    ) = match lang {
+        Language::De => (
+            "Ordne Bausteine direkt Zeile 1 oder Zeile 2 zu und sortiere sie mit den Pfeilen.",
+            "Ausgeblendet (Verfügbar)",
+            "Keine Bausteine in diesem Bereich.",
+            "→ Z1",
+            "→ Z2",
+            "+ Z1",
+            "+ Z2",
+            "In Privatsphäre deaktiviert",
+            "Spielt Star Citizen",
+            "LIVE",
+            "BEISPIEL",
+            "Live vom Spiel",
+            "Passphrase aus dem Spiel eingeben...",
+            "Steuere im Detail, welche Daten aus dem Spiel in Discord angezeigt werden dürfen.",
+            "Über Star Citizen Presence",
+            "Open Source unter GNU GPLv3. Unabhängiges Community-Projekt, nicht verbunden mit CIG/RSI.",
+            "Speichern",
+            "Schließen",
+            "Gespeichert",
+        ),
+        Language::En => (
+            "Assign blocks directly to Line 1 or Line 2 and reorder them with the arrows.",
+            "Hidden (Available)",
+            "No blocks in this section.",
+            "→ L1",
+            "→ L2",
+            "+ L1",
+            "+ L2",
+            "Disabled in Privacy",
+            "Playing Star Citizen",
+            "LIVE",
+            "EXAMPLE",
+            "Live from game",
+            "Enter in-game passphrase...",
+            "Fine-tune which in-game details are allowed to appear in Discord.",
+            "About Star Citizen Presence",
+            "Open Source under GNU GPLv3. Independent community project, not affiliated with CIG/RSI.",
+            "Save",
+            "Close",
+            "Saved",
+        ),
+        Language::Fr => (
+            "Placez les blocs sur la Ligne 1 ou 2 et réorganisez-les avec les flèches.",
+            "Masqué (Disponible)",
+            "Aucun bloc dans cette section.",
+            "→ L1",
+            "→ L2",
+            "+ L1",
+            "+ L2",
+            "Désactivé dans Confidentialité",
+            "Joue à Star Citizen",
+            "LIVE",
+            "EXEMPLE",
+            "En direct du jeu",
+            "Saisir la phrase secrète du jeu...",
+            "Choisissez précisément quelles données du jeu peuvent apparaître dans Discord.",
+            "À propos de Star Citizen Presence",
+            "Open Source sous GNU GPLv3. Projet communautaire indépendant, non affilié à CIG/RSI.",
+            "Enregistrer",
+            "Fermer",
+            "Enregistré",
+        ),
+    };
 
-        let lang = self.active_language();
-        let tr = lang.strings();
-
-        let title = match self.mode {
-            WindowMode::Settings => tr.settings_window_title,
-            WindowMode::Onboarding { .. } => tr.onboarding_title,
-        };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.to_string()));
-
-        match self.mode {
-            WindowMode::Settings => self.render_settings_view(ctx, lang, tr),
-            WindowMode::Onboarding { step } => self.render_onboarding_view(ctx, lang, tr, step),
-        }
+    UiTexts {
+        window_title: tr.settings_window_title.into(),
+        onboarding_title: tr.onboarding_title.into(),
+        nav_layout: tr.settings_tab_layout.into(),
+        nav_telemetry: tr.settings_tab_telemetry.into(),
+        nav_privacy: tr.settings_tab_privacy.into(),
+        nav_general: tr.settings_tab_general.into(),
+        btn_defaults: tr.settings_reset.into(),
+        btn_close: btn_close.into(),
+        btn_save: btn_save.into(),
+        saved_confirmation: saved_confirmation.into(),
+        preview_title: tr.settings_preview_title.into(),
+        preview_playing: preview_playing.into(),
+        preview_live_badge: preview_live_badge.into(),
+        preview_example_badge: preview_example_badge.into(),
+        preview_scenario_label: tr.preview_scenario_label.into(),
+        preview_use_live: preview_use_live.into(),
+        preview_tel_connected: tr.conn_status_connected.into(),
+        preview_tel_connecting: tr.conn_status_connecting.into(),
+        preview_tel_disabled: tr.conn_status_disabled.into(),
+        preview_tel_no_pass: tr.conn_status_missing_pass.into(),
+        presets_title: tr.layout_presets_title.into(),
+        preset_standard: tr.preset_standard.into(),
+        preset_compact: tr.preset_compact.into(),
+        preset_detailed: tr.preset_detailed.into(),
+        preset_streamer: tr.preset_streamer.into(),
+        preset_custom: tr.preset_custom.into(),
+        blocks_title: tr.layout_available_title.into(),
+        blocks_hint: blocks_hint.into(),
+        line1_title: tr.layout_line1_title.into(),
+        line2_title: tr.layout_line2_title.into(),
+        hidden_title: hidden_title.into(),
+        empty_slot_hint: empty_slot_hint.into(),
+        btn_to_l1: btn_to_l1.into(),
+        btn_to_l2: btn_to_l2.into(),
+        btn_add_l1: btn_add_l1.into(),
+        btn_add_l2: btn_add_l2.into(),
+        gate_disabled_hint: gate_disabled_hint.into(),
+        style_title: tr.layout_style_title.into(),
+        separator_label: tr.layout_separator_label.into(),
+        loc_detail_label: tr.layout_loc_detail_label.into(),
+        loc_short: tr.layout_loc_short.into(),
+        loc_full: tr.layout_loc_full.into(),
+        large_img_label: tr.layout_large_img_label.into(),
+        large_txt_label: tr.layout_large_txt_label.into(),
+        small_img_label: tr.layout_small_img_label.into(),
+        small_txt_label: tr.layout_small_txt_label.into(),
+        timer_label: tr.layout_timer_label.into(),
+        use_telemetry_label: tr.settings_use_telemetry_label.into(),
+        use_telemetry_desc: tr.settings_use_telemetry_desc.into(),
+        passphrase_title: tr.passphrase_card_title.into(),
+        passphrase_guide: tr.passphrase_guide.into(),
+        passphrase_label: tr.passphrase_label.into(),
+        passphrase_placeholder: passphrase_placeholder.into(),
+        passphrase_show: tr.passphrase_show.into(),
+        passphrase_hide: tr.passphrase_hide.into(),
+        passphrase_clear: tr.passphrase_clear.into(),
+        passphrase_saved: tr.passphrase_saved_hint.into(),
+        port_label: tr.passphrase_port_label.into(),
+        test_btn: tr.passphrase_test_btn.into(),
+        testing_btn: tr.passphrase_testing.into(),
+        cfg_title: tr.tel_setup_title.into(),
+        cfg_no_channels: tr.tel_setup_no_channels.into(),
+        cfg_apply_btn: tr.tel_setup_apply_btn.into(),
+        cfg_refresh_btn: tr.tel_setup_refresh_btn.into(),
+        cfg_applied_hint: tr.tel_setup_applied_hint.into(),
+        privacy_title: tr.settings_tab_privacy.into(),
+        privacy_subtitle: privacy_subtitle.into(),
+        general_title: tr.settings_tab_general.into(),
+        lang_label: tr.settings_lang_label.into(),
+        lang_desc: tr.settings_lang_desc.into(),
+        env_label: tr.settings_env_label.into(),
+        env_desc: tr.settings_env_desc.into(),
+        dirs_title: tr.settings_dirs_label.into(),
+        dirs_desc: tr.settings_dirs_desc.into(),
+        dirs_add: tr.settings_dirs_add.into(),
+        dirs_empty: tr.settings_dirs_empty.into(),
+        require_process_label: tr.tray_require_process.into(),
+        require_process_desc: tr.settings_require_process_desc.into(),
+        autostart_label: tr.tray_autostart.into(),
+        autostart_desc: tr.settings_autostart_desc.into(),
+        about_title: about_title.into(),
+        about_license: about_license.into(),
+        step1_label: tr.onboarding_step1.into(),
+        step2_label: tr.onboarding_step2.into(),
+        step3_label: tr.onboarding_step3.into(),
+        btn_back: tr.onboarding_back.into(),
+        btn_next: tr.onboarding_next.into(),
+        btn_finish: tr.onboarding_finish.into(),
+        skip_telemetry_hint: tr.onboarding_skip_telemetry.into(),
     }
 }
 
-impl SettingsApp {
-    fn render_discord_preview_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        lang: Language,
-        tr: &Strings,
-        show_scenario_bar: bool,
-    ) {
-        let (rendered, is_live) = self.build_live_preview(lang);
-        let conn_state = self.live_telemetry.connection_state();
+fn to_string_model(items: impl IntoIterator<Item = impl Into<SharedString>>) -> ModelRc<SharedString> {
+    let vec: Vec<SharedString> = items.into_iter().map(Into::into).collect();
+    ModelRc::new(VecModel::from(vec))
+}
 
-        egui::Frame::none()
-            .fill(BG_DISCORD)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .rounding(egui::Rounding::same(10.0))
-            .inner_margin(egui::Margin::same(12.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+fn build_slot_items(
+    blocks: &[PresenceBlock],
+    config: &Config,
+    lang: Language,
+) -> ModelRc<BlockItem> {
+    let len = blocks.len();
+    let items: Vec<BlockItem> = blocks
+        .iter()
+        .enumerate()
+        .map(|(idx, &b)| BlockItem {
+            id: block_id(b),
+            label: block_label(b, lang).into(),
+            gate_disabled: !config.is_gate_enabled_for_block(b),
+            can_move_up: idx > 0,
+            can_move_down: idx + 1 < len,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
 
-                // Kopfzeile: Titel + Live/Szenario-Steuerung
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(tr.settings_preview_title)
-                            .small()
-                            .strong()
-                            .color(TEXT_MUTED),
-                    );
-                    if is_live {
-                        ui.label(
-                            egui::RichText::new(format!("• {}", tr.preview_live_badge))
-                                .small()
-                                .strong()
-                                .color(STATUS_OK),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (status_color, status_text) = match conn_state {
-                            TelemetryConnectionState::Connected => (STATUS_OK, tr.conn_status_connected),
-                            TelemetryConnectionState::Connecting => (STATUS_WARN, tr.conn_status_connecting),
-                            TelemetryConnectionState::Unauthenticated => (STATUS_ERR, tr.conn_status_unauth),
-                            TelemetryConnectionState::MissingPassphrase => {
-                                (STATUS_WARN, tr.conn_status_missing_pass)
-                            }
-                            TelemetryConnectionState::Disabled => (TEXT_MUTED, tr.conn_status_disabled),
-                            TelemetryConnectionState::Disconnected => (TEXT_MUTED, tr.conn_status_offline),
-                        };
-                        ui.label(egui::RichText::new(status_text).small().color(status_color));
-                    });
-                });
+fn build_hidden_items(config: &Config, lang: Language) -> ModelRc<BlockItem> {
+    let items: Vec<BlockItem> = PresenceBlock::ALL
+        .iter()
+        .copied()
+        .filter(|&b| config.layout.slot_of(b) == BlockSlot::Hidden)
+        .map(|b| BlockItem {
+            id: block_id(b),
+            label: block_label(b, lang).into(),
+            gate_disabled: false,
+            can_move_up: false,
+            can_move_down: false,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
 
-                ui.add_space(8.0);
+fn build_privacy_toggles(config: &Config, tr: &Strings) -> ModelRc<ToggleItem> {
+    let rows = [
+        (0, tr.settings_location_label, tr.settings_location_desc, config.show_location),
+        (1, tr.settings_region_label, tr.settings_region_desc, config.show_region_or_shard),
+        (2, tr.settings_eva_label, tr.settings_eva_desc, config.show_eva_and_on_foot),
+        (3, tr.settings_crew_label, tr.settings_crew_desc, config.show_crew_role),
+        (4, tr.settings_op_mode_label, tr.settings_op_mode_desc, config.show_operator_mode),
+        (5, tr.settings_flight_label, tr.settings_flight_desc, config.show_flight_details),
+        (6, tr.settings_contract_label, tr.settings_contract_desc, config.show_contract),
+        (7, tr.settings_downed_label, tr.settings_downed_desc, config.show_downed_status),
+        (8, tr.settings_combat_label, tr.settings_combat_desc, config.show_combat_status),
+        (9, tr.settings_ship_health_label, tr.settings_ship_health_desc, config.show_ship_health),
+        (10, tr.settings_crimestat_label, tr.settings_crimestat_desc, config.show_crime_stat),
+        (11, tr.settings_environment_label, tr.settings_environment_desc, config.show_environment),
+        (12, tr.settings_vitals_label, tr.settings_vitals_desc, config.show_vitals_warning),
+        (13, tr.settings_balance_label, tr.settings_balance_desc, config.show_balance_auec),
+        (14, tr.settings_debug_perf_label, tr.settings_debug_perf_desc, config.show_debug_perf),
+    ];
+    let items: Vec<ToggleItem> = rows
+        .into_iter()
+        .map(|(id, label, desc, checked)| ToggleItem {
+            id,
+            label: label.into(),
+            description: desc.into(),
+            checked,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
 
-                // Discord Activity Layout: Icon links + Text rechts
-                ui.horizontal(|ui| {
-                    // Großes Bild + optional kleines Badge
-                    let icon_size = egui::vec2(62.0, 62.0);
-                    let (rect, response) = ui.allocate_exact_size(icon_size, egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(rect, egui::Rounding::same(8.0), egui::Color32::from_rgb(16, 18, 22));
-
-                    let large_tex = self
-                        .textures
-                        .get(rendered.large_image.as_str())
-                        .or_else(|| self.textures.get("starcitizen_white"));
-                    if let Some(tex) = large_tex {
-                        ui.painter().image(
-                            tex.id(),
-                            rect.shrink(4.0),
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    }
-                    response.on_hover_text(&rendered.large_text);
-
-                    if let Some(small_key) = &rendered.small_image {
-                        let badge_rect = egui::Rect::from_min_size(
-                            egui::pos2(rect.max.x - 22.0, rect.max.y - 22.0),
-                            egui::vec2(24.0, 24.0),
-                        );
-                        ui.painter().circle_filled(
-                            badge_rect.center(),
-                            13.0,
-                            BG_DISCORD,
-                        );
-                        ui.painter().circle_filled(
-                            badge_rect.center(),
-                            11.0,
-                            egui::Color32::from_rgb(20, 24, 30),
-                        );
-                        if let Some(stex) = self.textures.get(small_key.as_str()) {
-                            ui.painter().image(
-                                stex.id(),
-                                badge_rect.shrink(3.0),
-                                egui::Rect::from_min_max(
-                                    egui::pos2(0.0, 0.0),
-                                    egui::pos2(1.0, 1.0),
-                                ),
-                                egui::Color32::WHITE,
-                            );
-                        }
-                    }
-
-                    ui.add_space(8.0);
-
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(tr.settings_preview_playing)
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        );
-                        ui.label(
-                            egui::RichText::new(&rendered.details)
-                                .color(egui::Color32::from_rgb(220, 224, 232)),
-                        );
-                        ui.label(
-                            egui::RichText::new(&rendered.state)
-                                .small()
-                                .color(egui::Color32::from_rgb(184, 190, 200)),
-                        );
-                        if rendered.start_timestamp.is_some() {
-                            ui.label(
-                                egui::RichText::new(tr.preview_elapsed_sample)
-                                    .small()
-                                    .color(TEXT_MUTED),
-                            );
-                        }
-                    });
-                });
-
-                if show_scenario_bar {
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{}:", tr.preview_scenario_label))
-                                .small()
-                                .color(TEXT_MUTED),
-                        );
-                        for scenario in [
-                            PreviewScenario::QuantumFlight,
-                            PreviewScenario::Mining,
-                            PreviewScenario::ActiveContract,
-                            PreviewScenario::Combat,
-                            PreviewScenario::OnFootEva,
-                            PreviewScenario::Downed,
-                        ] {
-                            let selected = !is_live && self.preview_scenario == scenario;
-                            if ui
-                                .selectable_label(selected, scenario_label(scenario, lang))
-                                .clicked()
-                            {
-                                self.preview_scenario = scenario;
-                                self.use_live_preview = false;
-                            }
-                        }
-
-                        // Zeichenlängen-Indikator (Discord Limit: 128)
-                        let max_len = rendered
-                            .details
-                            .chars()
-                            .count()
-                            .max(rendered.state.chars().count());
-                        let len_color = if max_len >= DISCORD_FIELD_MAX_CHARS {
-                            STATUS_ERR
-                        } else if max_len >= 100 {
-                            STATUS_WARN
-                        } else {
-                            TEXT_MUTED
-                        };
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("{max_len}/{DISCORD_FIELD_MAX_CHARS}"))
-                                    .small()
-                                    .color(len_color),
-                            );
-                        });
-                    });
-                }
-            });
+fn apply_privacy_toggle(config: &mut Config, id: i32, checked: bool) {
+    match id {
+        0 => config.show_location = checked,
+        1 => config.show_region_or_shard = checked,
+        2 => config.show_eva_and_on_foot = checked,
+        3 => config.show_crew_role = checked,
+        4 => config.show_operator_mode = checked,
+        5 => config.show_flight_details = checked,
+        6 => config.show_contract = checked,
+        7 => config.show_downed_status = checked,
+        8 => config.show_combat_status = checked,
+        9 => config.show_ship_health = checked,
+        10 => config.show_crime_stat = checked,
+        11 => config.show_environment = checked,
+        12 => config.show_vitals_warning = checked,
+        13 => config.show_balance_auec = checked,
+        14 => config.show_debug_perf = checked,
+        _ => {}
     }
+}
 
-    fn render_settings_view(&mut self, ctx: &egui::Context, lang: Language, tr: &Strings) {
-        // Footer
-        egui::TopBottomPanel::bottom("settings_footer")
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                if let Some(err) = &self.error_msg {
-                    ui.colored_label(STATUS_ERR, err);
-                    ui.add_space(4.0);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button(tr.settings_reset).clicked() {
-                        let setup_done = self.config.setup_completed;
-                        let dirs = self.config.sc_base_dirs.clone();
-                        self.config = Config::default();
-                        self.config.setup_completed = setup_done;
-                        self.config.sc_base_dirs = dirs;
-                        self.port_input = self.config.telemetry_port.to_string();
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(tr.settings_save)
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(ACCENT_BLUE),
-                            )
-                            .clicked()
-                        {
-                            match self.save_all() {
-                                Ok(()) => {
-                                    self.saved = true;
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                }
-                                Err(err) => self.error_msg = Some(err),
-                            }
-                        }
-
-                        if ui.button(tr.settings_cancel).clicked() {
-                            self.saved = false;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    });
-                });
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::same(14.0)))
-            .show(ctx, |ui| {
-                // Persistente Live-Vorschau
-                self.render_discord_preview_card(ui, lang, tr, true);
-                ui.add_space(10.0);
-
-                // Tab-Navigation
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.tab, SettingsTab::Layout, tr.settings_tab_layout);
-                    ui.selectable_value(
-                        &mut self.tab,
-                        SettingsTab::Telemetry,
-                        tr.settings_tab_telemetry,
-                    );
-                    ui.selectable_value(
-                        &mut self.tab,
-                        SettingsTab::Privacy,
-                        tr.settings_tab_privacy,
-                    );
-                    ui.selectable_value(
-                        &mut self.tab,
-                        SettingsTab::General,
-                        tr.settings_tab_general,
-                    );
-                });
-                ui.separator();
-                ui.add_space(8.0);
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match self.tab {
-                        SettingsTab::Layout => self.render_layout_tab(ui, lang, tr),
-                        SettingsTab::Telemetry => self.render_telemetry_tab(ui, tr),
-                        SettingsTab::Privacy => self.render_privacy_tab(ui, tr),
-                        SettingsTab::General => self.render_general_tab(ui, tr),
-                    });
-            });
+fn preset_to_index(p: LayoutPreset) -> i32 {
+    match p {
+        LayoutPreset::Standard => 0,
+        LayoutPreset::Compact => 1,
+        LayoutPreset::DetailedPilot => 2,
+        LayoutPreset::PrivacyStreamer => 3,
+        LayoutPreset::Custom => 4,
     }
+}
 
-    fn render_layout_tab(&mut self, ui: &mut egui::Ui, lang: Language, tr: &Strings) {
-        // 1. Schnell-Presets
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(tr.layout_presets_title).strong());
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for (preset, label) in [
-                    (LayoutPreset::Standard, tr.preset_standard),
-                    (LayoutPreset::Compact, tr.preset_compact),
-                    (LayoutPreset::DetailedPilot, tr.preset_detailed),
-                    (LayoutPreset::PrivacyStreamer, tr.preset_streamer),
-                ] {
-                    let selected = self.config.layout.preset == preset;
-                    if ui.selectable_label(selected, label).clicked() {
-                        self.config.layout.apply_preset(preset);
-                        if preset == LayoutPreset::DetailedPilot {
-                            self.config.show_contract = true;
-                            self.config.show_location = true;
-                            self.config.show_region_or_shard = true;
-                            self.config.show_operator_mode = true;
-                        } else if preset == LayoutPreset::PrivacyStreamer {
-                            self.config.show_location = false;
-                            self.config.show_region_or_shard = false;
-                            self.config.show_contract = false;
-                            self.config.show_crime_stat = false;
-                            self.config.show_balance_auec = false;
-                        }
-                    }
-                }
-                if self.config.layout.preset == LayoutPreset::Custom {
-                    ui.label(
-                        egui::RichText::new(format!("• {}", tr.preset_custom))
-                            .small()
-                            .color(ACCENT_BLUE),
-                    );
-                }
-            });
-        });
-
-        ui.add_space(8.0);
-
-        // 2. Bausteine zuordnen & sortieren
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(tr.layout_available_title).strong());
-            ui.add_space(6.0);
-
-            // Aktive Reihenfolge Zeile 1 & Zeile 2
-            ui.columns(2, |cols| {
-                cols[0].label(egui::RichText::new(tr.layout_line1_title).small().strong().color(ACCENT_BLUE));
-                cols[0].add_space(2.0);
-                let l1 = self.config.layout.details_blocks.clone();
-                if l1.is_empty() {
-                    cols[0].label(egui::RichText::new("—").small().color(TEXT_MUTED));
-                }
-                for (idx, block) in l1.iter().enumerate() {
-                    cols[0].horizontal(|ui| {
-                        if ui.add_enabled(idx > 0, egui::Button::new("▲").small()).clicked() {
-                            self.config.layout.move_block(*block, -1);
-                        }
-                        if ui
-                            .add_enabled(idx + 1 < l1.len(), egui::Button::new("▼").small())
-                            .clicked()
-                        {
-                            self.config.layout.move_block(*block, 1);
-                        }
-                        let mut text = egui::RichText::new(block_label(*block, lang)).small();
-                        if !self.config.is_gate_enabled_for_block(*block) {
-                            text = text.strikethrough().color(TEXT_MUTED);
-                        }
-                        ui.label(text);
-                    });
-                }
-
-                cols[1].label(egui::RichText::new(tr.layout_line2_title).small().strong().color(ACCENT_BLUE));
-                cols[1].add_space(2.0);
-                let l2 = self.config.layout.state_blocks.clone();
-                if l2.is_empty() {
-                    cols[1].label(egui::RichText::new("—").small().color(TEXT_MUTED));
-                }
-                for (idx, block) in l2.iter().enumerate() {
-                    cols[1].horizontal(|ui| {
-                        if ui.add_enabled(idx > 0, egui::Button::new("▲").small()).clicked() {
-                            self.config.layout.move_block(*block, -1);
-                        }
-                        if ui
-                            .add_enabled(idx + 1 < l2.len(), egui::Button::new("▼").small())
-                            .clicked()
-                        {
-                            self.config.layout.move_block(*block, 1);
-                        }
-                        let mut text = egui::RichText::new(block_label(*block, lang)).small();
-                        if !self.config.is_gate_enabled_for_block(*block) {
-                            text = text.strikethrough().color(TEXT_MUTED);
-                        }
-                        ui.label(text);
-                    });
-                }
-            });
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            // Alle verfügbaren Bausteine mit 3-Wege-Schalter (Zeile 1 / Zeile 2 / Aus)
-            egui::Grid::new("blocks_assign_grid")
-                .num_columns(2)
-                .spacing([12.0, 4.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for &block in PresenceBlock::ALL {
-                        let current = self.config.layout.slot_of(block);
-                        ui.label(block_label(block, lang));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(current == BlockSlot::Details, tr.layout_slot_line1)
-                                .clicked()
-                            {
-                                self.config.layout.set_block_slot(block, BlockSlot::Details);
-                                self.config.enable_gate_for_block(block);
-                            }
-                            if ui
-                                .selectable_label(current == BlockSlot::State, tr.layout_slot_line2)
-                                .clicked()
-                            {
-                                self.config.layout.set_block_slot(block, BlockSlot::State);
-                                self.config.enable_gate_for_block(block);
-                            }
-                            if ui
-                                .selectable_label(current == BlockSlot::Hidden, tr.layout_slot_off)
-                                .clicked()
-                            {
-                                self.config.layout.set_block_slot(block, BlockSlot::Hidden);
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-        });
-
-        ui.add_space(8.0);
-
-        // 3. Optik, Trennzeichen, Bilder & Timer
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(tr.layout_style_title).strong());
-            ui.add_space(6.0);
-
-            egui::Grid::new("layout_style_grid")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    // Trennzeichen
-                    ui.label(tr.layout_separator_label);
-                    ui.horizontal(|ui| {
-                        for sep in [
-                            SeparatorStyle::Bullet,
-                            SeparatorStyle::Pipe,
-                            SeparatorStyle::Dash,
-                            SeparatorStyle::Slash,
-                        ] {
-                            if ui
-                                .selectable_label(
-                                    self.config.layout.separator == sep,
-                                    format!("  {}  ", sep.preview_symbol()),
-                                )
-                                .clicked()
-                            {
-                                self.config.layout.separator = sep;
-                                self.config.layout.mark_custom();
-                            }
-                        }
-                    });
-                    ui.end_row();
-
-                    // Orts-Detailgrad
-                    ui.label(tr.layout_loc_detail_label);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(
-                                self.config.layout.location_detail == LocationDetail::Short,
-                                tr.layout_loc_short,
-                            )
-                            .clicked()
-                        {
-                            self.config.layout.location_detail = LocationDetail::Short;
-                            self.config.layout.mark_custom();
-                        }
-                        if ui
-                            .selectable_label(
-                                self.config.layout.location_detail == LocationDetail::Full,
-                                tr.layout_loc_full,
-                            )
-                            .clicked()
-                        {
-                            self.config.layout.location_detail = LocationDetail::Full;
-                            self.config.layout.mark_custom();
-                        }
-                    });
-                    ui.end_row();
-
-                    // Großes Bild
-                    ui.label(tr.layout_large_img_label);
-                    egui::ComboBox::from_id_salt("large_img_combo")
-                        .selected_text(match self.config.layout.large_image {
-                            LargeImageMode::StarCitizenLogo => tr.layout_large_img_sc,
-                            LargeImageMode::ManufacturerWhenSeated => tr.layout_large_img_mfr,
-                        })
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(
-                                    &mut self.config.layout.large_image,
-                                    LargeImageMode::StarCitizenLogo,
-                                    tr.layout_large_img_sc,
-                                )
-                                .changed()
-                            {
-                                self.config.layout.mark_custom();
-                            }
-                            if ui
-                                .selectable_value(
-                                    &mut self.config.layout.large_image,
-                                    LargeImageMode::ManufacturerWhenSeated,
-                                    tr.layout_large_img_mfr,
-                                )
-                                .changed()
-                            {
-                                self.config.layout.mark_custom();
-                            }
-                        });
-                    ui.end_row();
-
-                    // Hover-Text Großes Bild
-                    ui.label(tr.layout_large_txt_label);
-                    egui::ComboBox::from_id_salt("large_txt_combo")
-                        .selected_text(match self.config.layout.large_text {
-                            LargeTextMode::ModeAndBuild => tr.layout_large_txt_mode,
-                            LargeTextMode::PlayerAndLocation => tr.layout_large_txt_player,
-                            LargeTextMode::FullLocationPath => tr.layout_large_txt_loc,
-                            LargeTextMode::ShipName => tr.layout_large_txt_ship,
-                        })
-                        .show_ui(ui, |ui| {
-                            for (val, label) in [
-                                (LargeTextMode::ModeAndBuild, tr.layout_large_txt_mode),
-                                (LargeTextMode::PlayerAndLocation, tr.layout_large_txt_player),
-                                (LargeTextMode::FullLocationPath, tr.layout_large_txt_loc),
-                                (LargeTextMode::ShipName, tr.layout_large_txt_ship),
-                            ] {
-                                if ui
-                                    .selectable_value(&mut self.config.layout.large_text, val, label)
-                                    .changed()
-                                {
-                                    self.config.layout.mark_custom();
-                                }
-                            }
-                        });
-                    ui.end_row();
-
-                    // Kleines Bild
-                    ui.label(tr.layout_small_img_label);
-                    egui::ComboBox::from_id_salt("small_img_combo")
-                        .selected_text(match self.config.layout.small_image {
-                            SmallImageMode::ManufacturerWhenSeated => tr.layout_small_img_mfr,
-                            SmallImageMode::Off => tr.layout_small_img_off,
-                        })
-                        .show_ui(ui, |ui| {
-                            for (val, label) in [
-                                (SmallImageMode::ManufacturerWhenSeated, tr.layout_small_img_mfr),
-                                (SmallImageMode::Off, tr.layout_small_img_off),
-                            ] {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.config.layout.small_image,
-                                        val,
-                                        label,
-                                    )
-                                    .changed()
-                                {
-                                    self.config.layout.mark_custom();
-                                }
-                            }
-                        });
-                    ui.end_row();
-
-                    // Kleiner Hover-Text
-                    ui.label(tr.layout_small_txt_label);
-                    egui::ComboBox::from_id_salt("small_txt_combo")
-                        .selected_text(match self.config.layout.small_text {
-                            SmallTextMode::ShipName => tr.layout_small_txt_ship,
-                            SmallTextMode::RoleAndShip => tr.layout_small_txt_role,
-                            SmallTextMode::OperatorMode => tr.layout_small_txt_op,
-                        })
-                        .show_ui(ui, |ui| {
-                            for (val, label) in [
-                                (SmallTextMode::ShipName, tr.layout_small_txt_ship),
-                                (SmallTextMode::RoleAndShip, tr.layout_small_txt_role),
-                                (SmallTextMode::OperatorMode, tr.layout_small_txt_op),
-                            ] {
-                                if ui
-                                    .selectable_value(&mut self.config.layout.small_text, val, label)
-                                    .changed()
-                                {
-                                    self.config.layout.mark_custom();
-                                }
-                            }
-                        });
-                    ui.end_row();
-
-                    // Timer
-                    ui.label(tr.layout_timer_label);
-                    egui::ComboBox::from_id_salt("timer_combo")
-                        .selected_text(match self.config.layout.timer {
-                            TimerMode::ModeElapsed => tr.layout_timer_mode,
-                            TimerMode::SessionElapsed => tr.layout_timer_session,
-                            TimerMode::Off => tr.layout_timer_off,
-                        })
-                        .show_ui(ui, |ui| {
-                            for (val, label) in [
-                                (TimerMode::ModeElapsed, tr.layout_timer_mode),
-                                (TimerMode::SessionElapsed, tr.layout_timer_session),
-                                (TimerMode::Off, tr.layout_timer_off),
-                            ] {
-                                if ui
-                                    .selectable_value(&mut self.config.layout.timer, val, label)
-                                    .changed()
-                                {
-                                    self.config.layout.mark_custom();
-                                }
-                            }
-                        });
-                    ui.end_row();
-                });
-        });
+fn apply_preset_by_index(config: &mut Config, idx: i32) {
+    let preset = match idx {
+        0 => LayoutPreset::Standard,
+        1 => LayoutPreset::Compact,
+        2 => LayoutPreset::DetailedPilot,
+        3 => LayoutPreset::PrivacyStreamer,
+        _ => return,
+    };
+    config.layout.apply_preset(preset);
+    if preset == LayoutPreset::DetailedPilot {
+        config.show_contract = true;
+        config.show_location = true;
+        config.show_region_or_shard = true;
+        config.show_operator_mode = true;
+    } else if preset == LayoutPreset::PrivacyStreamer {
+        config.show_location = false;
+        config.show_region_or_shard = false;
+        config.show_contract = false;
+        config.show_crime_stat = false;
+        config.show_balance_auec = false;
     }
+}
 
-    fn render_passphrase_card(&mut self, ui: &mut egui::Ui, tr: &Strings) {
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(tr.passphrase_card_title).strong());
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(tr.passphrase_guide).small().color(TEXT_MUTED));
-            ui.add_space(8.0);
+fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache) {
+    let lang = st.active_language();
+    let tr = lang.strings();
 
-            ui.horizontal(|ui| {
-                ui.label(format!("{}:", tr.passphrase_label));
-                let edit = egui::TextEdit::singleline(&mut self.passphrase_input)
-                    .password(!self.show_passphrase)
-                    .desired_width(280.0);
-                if ui.add(edit).changed() {
-                    self.passphrase_dirty = true;
-                }
-                let toggle_label = if self.show_passphrase {
-                    tr.passphrase_hide
-                } else {
-                    tr.passphrase_show
-                };
-                if ui.button(toggle_label).clicked() {
-                    self.show_passphrase = !self.show_passphrase;
-                }
-                if !self.passphrase_input.is_empty() && ui.button(tr.passphrase_clear).clicked() {
-                    self.passphrase_input.clear();
-                    self.passphrase_dirty = true;
-                }
-            });
+    win.set_tr(build_ui_texts(lang));
+    win.set_app_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
+    win.set_error_message(st.error_msg.as_deref().unwrap_or("").into());
+    win.set_status_message(st.status_msg.as_deref().unwrap_or("").into());
 
-            if self.passphrase_originally_set && !self.passphrase_dirty {
-                ui.label(egui::RichText::new(tr.passphrase_saved_hint).small().color(STATUS_OK));
-            }
+    // Preview
+    let (rendered, is_live) = st.build_live_preview(lang);
+    let max_len = rendered
+        .details
+        .chars()
+        .count()
+        .max(rendered.state.chars().count());
+    let timer_str = match st.config.layout.timer {
+        TimerMode::Off => String::new(),
+        TimerMode::ModeElapsed => "00:14:28".to_string(),
+        TimerMode::SessionElapsed => "01:22:05".to_string(),
+    };
+    let (tel_status_text, tel_status_level, live_connected) = st.telemetry_status_display(tr);
 
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(format!("{}:", tr.passphrase_port_label));
-                if ui
-                    .add(egui::TextEdit::singleline(&mut self.port_input).desired_width(70.0))
-                    .changed()
-                {
-                    if let Ok(p) = self.port_input.trim().parse::<u16>() {
-                        if p >= 1024 {
-                            self.config.telemetry_port = p;
-                        }
-                    }
-                }
-
-                ui.add_space(8.0);
-                let is_testing = self.testing_connection.lock().map(|g| *g).unwrap_or(false);
-                let btn_label = if is_testing {
-                    tr.passphrase_testing
-                } else {
-                    tr.passphrase_test_btn
-                };
-                if ui
-                    .add_enabled(!is_testing, egui::Button::new(btn_label))
-                    .clicked()
-                {
-                    self.trigger_connection_test();
-                }
-            });
-
-            if let Ok(guard) = self.test_result.lock() {
-                if let Some(outcome) = guard.as_ref() {
-                    ui.add_space(4.0);
-                    match outcome {
-                        TelemetryTestOutcome::Connected { .. } => {
-                            ui.colored_label(STATUS_OK, tr.test_ok_prefix);
-                        }
-                        TelemetryTestOutcome::MissingPassphrase => {
-                            ui.colored_label(STATUS_WARN, tr.test_missing);
-                        }
-                        TelemetryTestOutcome::InvalidPassphraseFormat => {
-                            ui.colored_label(STATUS_ERR, tr.test_invalid_format);
-                        }
-                        TelemetryTestOutcome::Unauthenticated => {
-                            ui.colored_label(STATUS_ERR, tr.test_unauth);
-                        }
-                        TelemetryTestOutcome::Unreachable => {
-                            ui.colored_label(STATUS_WARN, tr.test_unreachable);
-                        }
-                        TelemetryTestOutcome::OtherError(msg) => {
-                            ui.colored_label(STATUS_ERR, msg);
-                        }
-                    }
-                }
-            }
-        });
+    win.set_preview_details(rendered.details.into());
+    win.set_preview_state(rendered.state.into());
+    win.set_preview_hover(rendered.large_text.into());
+    win.set_preview_timer(timer_str.into());
+    win.set_preview_char_count(format!("{max_len} / {DISCORD_FIELD_MAX_CHARS}").into());
+    win.set_preview_char_warn(max_len >= 110);
+    win.set_preview_large_icon(icons.get_large(&rendered.large_image));
+    if let Some(ref sm) = rendered.small_image {
+        win.set_preview_has_small_icon(true);
+        win.set_preview_small_icon(icons.get_small(sm));
+    } else {
+        win.set_preview_has_small_icon(false);
     }
+    win.set_live_connected(live_connected);
+    win.set_show_live_data(is_live);
+    win.set_telemetry_status_text(tel_status_text.into());
+    win.set_telemetry_status_level(tel_status_level);
+    win.set_scenario_names(to_string_model(
+        ALL_SCENARIOS.iter().map(|&s| scenario_label(s, lang)),
+    ));
+    let sc_idx = ALL_SCENARIOS
+        .iter()
+        .position(|&s| s == st.preview_scenario)
+        .unwrap_or(0) as i32;
+    win.set_selected_scenario(sc_idx);
+    win.set_use_live_preview(st.use_live_preview);
 
-    fn render_telemetry_tab(&mut self, ui: &mut egui::Ui, tr: &Strings) {
-        if option_toggle(
-            ui,
-            &mut self.config.use_telemetry,
-            tr.settings_use_telemetry_label,
-            tr.settings_use_telemetry_desc,
-        ) {
-            self.live_telemetry.reconfigure(
-                self.config.use_telemetry,
-                self.config.telemetry_port,
-                (!self.passphrase_input.trim().is_empty()).then(|| self.passphrase_input.clone()),
-            );
-        }
+    // Layout
+    win.set_active_preset(preset_to_index(st.config.layout.preset));
+    win.set_line1_blocks(build_slot_items(
+        &st.config.layout.details_blocks,
+        &st.config,
+        lang,
+    ));
+    win.set_line2_blocks(build_slot_items(
+        &st.config.layout.state_blocks,
+        &st.config,
+        lang,
+    ));
+    win.set_hidden_blocks(build_hidden_items(&st.config, lang));
 
-        ui.add_enabled_ui(self.config.use_telemetry, |ui| {
-            self.render_passphrase_card(ui, tr);
-            ui.add_space(8.0);
+    win.set_separator_index(match st.config.layout.separator {
+        SeparatorStyle::Bullet => 0,
+        SeparatorStyle::Pipe => 1,
+        SeparatorStyle::Dash => 2,
+        SeparatorStyle::Slash => 3,
+    });
+    win.set_location_detail_index(match st.config.layout.location_detail {
+        LocationDetail::Short => 0,
+        LocationDetail::Full => 1,
+    });
 
-            // user.cfg Helfer-Karte
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(tr.tel_setup_title).strong());
-                ui.add_space(4.0);
+    win.set_large_img_options(to_string_model([
+        tr.layout_large_img_sc,
+        tr.layout_large_img_mfr,
+    ]));
+    win.set_large_img_index(match st.config.layout.large_image {
+        LargeImageMode::StarCitizenLogo => 0,
+        LargeImageMode::ManufacturerWhenSeated => 1,
+    });
 
-                if self.telemetry_status.channels.is_empty() {
-                    ui.label(
-                        egui::RichText::new(tr.tel_setup_no_channels)
-                            .small()
-                            .color(TEXT_MUTED),
-                    );
-                } else {
-                    for ch in &self.telemetry_status.channels {
-                        if ch.configured {
-                            ui.colored_label(
-                                STATUS_OK,
-                                format!("✓ {}: {}", ch.label, tr.tel_setup_cfg_ok),
-                            );
-                        } else {
-                            ui.colored_label(
-                                STATUS_WARN,
-                                format!("✗ {}: {}", ch.label, tr.tel_setup_cfg_missing),
-                            );
-                        }
-                    }
-                }
+    win.set_large_txt_options(to_string_model([
+        tr.layout_large_txt_mode,
+        tr.layout_large_txt_player,
+        tr.layout_large_txt_loc,
+        tr.layout_large_txt_ship,
+    ]));
+    win.set_large_txt_index(match st.config.layout.large_text {
+        LargeTextMode::ModeAndBuild => 0,
+        LargeTextMode::PlayerAndLocation => 1,
+        LargeTextMode::FullLocationPath => 2,
+        LargeTextMode::ShipName => 3,
+    });
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if !self.telemetry_status.is_fully_ready()
-                        && !self.telemetry_status.channels.is_empty()
-                        && ui.button(tr.tel_setup_apply_btn).clicked()
-                    {
-                        match telemetry_setup::apply_telemetry_setup(&self.config.sc_base_dirs) {
-                            Ok(new_status) => {
-                                self.telemetry_status = new_status;
-                                self.telemetry_setup_applied = true;
-                                self.error_msg = None;
-                            }
-                            Err(err) => self.error_msg = Some(err),
-                        }
-                    }
-                    if ui.button(tr.tel_setup_refresh_btn).clicked() {
-                        self.telemetry_status =
-                            telemetry_setup::inspect_telemetry_setup(&self.config.sc_base_dirs);
-                    }
-                });
+    win.set_small_img_options(to_string_model([
+        tr.layout_small_img_mfr,
+        tr.layout_small_img_off,
+    ]));
+    win.set_small_img_index(match st.config.layout.small_image {
+        SmallImageMode::ManufacturerWhenSeated => 0,
+        SmallImageMode::Off => 1,
+    });
 
-                if self.telemetry_setup_applied {
-                    ui.add_space(4.0);
-                    ui.colored_label(
-                        STATUS_OK,
-                        egui::RichText::new(tr.tel_setup_applied_hint).small(),
-                    );
-                }
-            });
-        });
+    win.set_small_txt_options(to_string_model([
+        tr.layout_small_txt_ship,
+        tr.layout_small_txt_role,
+        tr.layout_small_txt_op,
+    ]));
+    win.set_small_txt_index(match st.config.layout.small_text {
+        SmallTextMode::ShipName => 0,
+        SmallTextMode::RoleAndShip => 1,
+        SmallTextMode::OperatorMode => 2,
+    });
+
+    win.set_timer_options(to_string_model([
+        tr.layout_timer_mode,
+        tr.layout_timer_session,
+        tr.layout_timer_off,
+    ]));
+    win.set_timer_index(match st.config.layout.timer {
+        TimerMode::ModeElapsed => 0,
+        TimerMode::SessionElapsed => 1,
+        TimerMode::Off => 2,
+    });
+
+    // Telemetry
+    win.set_use_telemetry(st.config.use_telemetry);
+    if win.get_passphrase_text().as_str() != st.passphrase_input {
+        win.set_passphrase_text(st.passphrase_input.as_str().into());
     }
-
-    fn render_privacy_tab(&mut self, ui: &mut egui::Ui, tr: &Strings) {
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            option_toggle(
-                ui,
-                &mut self.config.show_location,
-                tr.settings_location_label,
-                tr.settings_location_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_region_or_shard,
-                tr.settings_region_label,
-                tr.settings_region_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_eva_and_on_foot,
-                tr.settings_eva_label,
-                tr.settings_eva_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_crew_role,
-                tr.settings_crew_label,
-                tr.settings_crew_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_operator_mode,
-                tr.settings_op_mode_label,
-                tr.settings_op_mode_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_flight_details,
-                tr.settings_flight_label,
-                tr.settings_flight_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_contract,
-                tr.settings_contract_label,
-                tr.settings_contract_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_downed_status,
-                tr.settings_downed_label,
-                tr.settings_downed_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_combat_status,
-                tr.settings_combat_label,
-                tr.settings_combat_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_ship_health,
-                tr.settings_ship_health_label,
-                tr.settings_ship_health_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_crime_stat,
-                tr.settings_crimestat_label,
-                tr.settings_crimestat_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_environment,
-                tr.settings_environment_label,
-                tr.settings_environment_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_vitals_warning,
-                tr.settings_vitals_label,
-                tr.settings_vitals_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_balance_auec,
-                tr.settings_balance_label,
-                tr.settings_balance_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.config.show_debug_perf,
-                tr.settings_debug_perf_label,
-                tr.settings_debug_perf_desc,
-            );
-        });
+    win.set_show_passphrase(st.show_passphrase);
+    win.set_passphrase_saved_hint(st.passphrase_originally_set && !st.passphrase_dirty);
+    if win.get_port_text().as_str() != st.port_input {
+        win.set_port_text(st.port_input.as_str().into());
     }
+    let is_testing = st.testing_connection.lock().map(|g| *g).unwrap_or(false);
+    win.set_is_testing(is_testing);
+    let (test_text, test_level) = st.test_result_display(tr);
+    win.set_test_result_text(test_text.into());
+    win.set_test_result_level(test_level);
 
-    fn render_general_tab(&mut self, ui: &mut egui::Ui, tr: &Strings) {
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            // Sprache
-            ui.label(egui::RichText::new(tr.settings_lang_label).strong());
-            let selected_lang_text =
-                match self.config.language.trim().to_ascii_lowercase().as_str() {
-                    "de" => "Deutsch",
-                    "en" => "English",
-                    "fr" => "Français",
-                    _ => tr.settings_lang_auto,
-                };
-            egui::ComboBox::from_id_salt("language_combo")
-                .selected_text(selected_lang_text)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.config.language,
-                        "auto".to_string(),
-                        tr.settings_lang_auto,
-                    );
-                    ui.selectable_value(&mut self.config.language, "de".to_string(), "Deutsch");
-                    ui.selectable_value(&mut self.config.language, "en".to_string(), "English");
-                    ui.selectable_value(&mut self.config.language, "fr".to_string(), "Français");
-                });
-            ui.label(egui::RichText::new(tr.settings_lang_desc).small().color(TEXT_MUTED));
-            ui.add_space(10.0);
-
-            // Environment
-            ui.label(egui::RichText::new(tr.settings_env_label).strong());
-            let env_display = if self.config.preferred_env.trim().is_empty() {
-                tr.tray_env_auto
+    let channels: Vec<ChannelStatus> = st
+        .telemetry_status
+        .channels
+        .iter()
+        .map(|ch| ChannelStatus {
+            label: ch.label.as_str().into(),
+            configured: ch.configured,
+            status_text: if ch.configured {
+                tr.tel_setup_cfg_ok.into()
             } else {
-                self.config.preferred_env.as_str()
-            };
-            egui::ComboBox::from_id_salt("env_combo")
-                .selected_text(env_display)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.config.preferred_env,
-                        String::new(),
-                        tr.tray_env_auto,
-                    );
-                    for env_name in ["LIVE", "PTU", "EPTU", "TECH-PREVIEW"] {
-                        ui.selectable_value(
-                            &mut self.config.preferred_env,
-                            env_name.to_string(),
-                            env_name,
-                        );
-                    }
-                });
-            ui.label(egui::RichText::new(tr.settings_env_desc).small().color(TEXT_MUTED));
-            ui.add_space(10.0);
+                tr.tel_setup_cfg_missing.into()
+            },
+        })
+        .collect();
+    win.set_telemetry_channels(ModelRc::new(VecModel::from(channels)));
+    win.set_can_apply_cfg(
+        !st.telemetry_status.is_fully_ready() && !st.telemetry_status.channels.is_empty(),
+    );
+    win.set_cfg_applied(st.telemetry_setup_applied);
 
-            // Star Citizen Ordner
-            self.render_sc_dirs_section(ui, tr);
-            ui.add_space(10.0);
+    // Privacy
+    win.set_privacy_toggles(build_privacy_toggles(&st.config, tr));
 
-            option_toggle(
-                ui,
-                &mut self.config.require_running_process,
-                tr.tray_require_process,
-                tr.settings_require_process_desc,
-            );
-            option_toggle(
-                ui,
-                &mut self.autostart_enabled,
-                tr.tray_autostart,
-                tr.settings_autostart_desc,
-            );
-        });
-    }
+    // General
+    win.set_language_options(to_string_model([
+        tr.settings_lang_auto,
+        "Deutsch",
+        "English",
+        "Français",
+    ]));
+    win.set_language_index(match st.config.language.trim().to_ascii_lowercase().as_str() {
+        "de" => 1,
+        "en" => 2,
+        "fr" => 3,
+        _ => 0,
+    });
 
-    fn render_sc_dirs_section(&mut self, ui: &mut egui::Ui, tr: &Strings) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(tr.settings_dirs_label).strong());
-            if ui.button(tr.settings_dirs_add).clicked() {
-                if let Some(picked) = wizard::pick_folder(tr.wizard_folder_picker_title) {
-                    wizard::upsert_sc_base_dir(&mut self.config.sc_base_dirs, &picked);
-                    self.telemetry_status =
-                        telemetry_setup::inspect_telemetry_setup(&self.config.sc_base_dirs);
-                }
-            }
-        });
-        ui.label(egui::RichText::new(tr.settings_dirs_desc).small().color(TEXT_MUTED));
-        if self.config.sc_base_dirs.is_empty() {
-            ui.label(
-                egui::RichText::new(tr.settings_dirs_empty)
-                    .italics()
-                    .color(TEXT_MUTED),
-            );
-        } else {
-            let mut remove_idx: Option<usize> = None;
-            for (idx, dir) in self.config.sc_base_dirs.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.small_button("✕").clicked() {
-                        remove_idx = Some(idx);
-                    }
-                    ui.monospace(dir);
-                });
-            }
-            if let Some(idx) = remove_idx {
-                self.config.sc_base_dirs.remove(idx);
-                self.telemetry_status =
-                    telemetry_setup::inspect_telemetry_setup(&self.config.sc_base_dirs);
-            }
-        }
-    }
+    win.set_env_options(to_string_model([
+        tr.tray_env_auto,
+        "LIVE",
+        "PTU",
+        "EPTU",
+        "TECH-PREVIEW",
+    ]));
+    win.set_env_index(match st.config.preferred_env.trim() {
+        "LIVE" => 1,
+        "PTU" => 2,
+        "EPTU" => 3,
+        "TECH-PREVIEW" => 4,
+        _ => 0,
+    });
 
-    fn render_onboarding_view(
-        &mut self,
-        ctx: &egui::Context,
-        lang: Language,
-        tr: &Strings,
-        step: u8,
-    ) {
-        egui::TopBottomPanel::bottom("onboarding_footer")
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                if let Some(err) = &self.error_msg {
-                    ui.colored_label(STATUS_ERR, err);
-                    ui.add_space(4.0);
-                }
-                ui.horizontal(|ui| {
-                    if step > 0 && ui.button(tr.onboarding_back).clicked() {
-                        self.mode = WindowMode::Onboarding { step: step - 1 };
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if step < 2 {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(tr.onboarding_next)
-                                            .strong()
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(ACCENT_BLUE),
-                                )
-                                .clicked()
-                            {
-                                self.mode = WindowMode::Onboarding { step: step + 1 };
-                            }
-                        } else if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(tr.onboarding_finish)
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(ACCENT_BLUE),
-                            )
-                            .clicked()
-                        {
-                            match self.save_all() {
-                                Ok(()) => {
-                                    self.saved = true;
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                }
-                                Err(err) => self.error_msg = Some(err),
-                            }
-                        }
-                    });
-                });
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::same(16.0)))
-            .show(ctx, |ui| {
-                // Schritt-Indikator
-                ui.horizontal(|ui| {
-                    for (idx, label) in [
-                        (0u8, tr.onboarding_step1),
-                        (1u8, tr.onboarding_step2),
-                        (2u8, tr.onboarding_step3),
-                    ] {
-                        let color = if idx == step {
-                            ACCENT_BLUE
-                        } else if idx < step {
-                            STATUS_OK
-                        } else {
-                            TEXT_MUTED
-                        };
-                        ui.label(egui::RichText::new(label).strong().color(color));
-                        if idx < 2 {
-                            ui.label(egui::RichText::new("/").color(BORDER_SUBTLE));
-                        }
-                    }
-                });
-                ui.add_space(10.0);
-
-                egui::ScrollArea::vertical().show(ui, |ui| match step {
-                    0 => {
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            self.render_sc_dirs_section(ui, tr);
-                        });
-                    }
-                    1 => {
-                        self.render_passphrase_card(ui, tr);
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(tr.onboarding_skip_telemetry)
-                                .small()
-                                .color(TEXT_MUTED),
-                        );
-                    }
-                    _ => {
-                        self.render_discord_preview_card(ui, lang, tr, true);
-                        ui.add_space(10.0);
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(egui::RichText::new(tr.layout_presets_title).strong());
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                for (preset, label) in [
-                                    (LayoutPreset::Standard, tr.preset_standard),
-                                    (LayoutPreset::Compact, tr.preset_compact),
-                                    (LayoutPreset::DetailedPilot, tr.preset_detailed),
-                                    (LayoutPreset::PrivacyStreamer, tr.preset_streamer),
-                                ] {
-                                    if ui
-                                        .selectable_label(self.config.layout.preset == preset, label)
-                                        .clicked()
-                                    {
-                                        self.config.layout.apply_preset(preset);
-                                    }
-                                }
-                            });
-                            ui.add_space(8.0);
-                            option_toggle(
-                                ui,
-                                &mut self.autostart_enabled,
-                                tr.tray_autostart,
-                                tr.settings_autostart_desc,
-                            );
-                            option_toggle(
-                                ui,
-                                &mut self.config.require_running_process,
-                                tr.tray_require_process,
-                                tr.settings_require_process_desc,
-                            );
-                        });
-                    }
-                });
-            });
-    }
+    win.set_sc_dirs(to_string_model(st.config.sc_base_dirs.iter().map(String::as_str)));
+    win.set_require_running_process(st.config.require_running_process);
+    win.set_autostart_enabled(st.autostart_enabled);
 }
 
-fn run_window(mode: WindowMode) -> bool {
-    let read_path = resolve_config_path();
-    let write_path = resolve_writable_config_path();
-    let config = Config::load(&read_path);
-    let tr = Language::from_config_str(&config.language).strings();
-    let initial_title = match mode {
-        WindowMode::Settings => tr.settings_window_title,
-        WindowMode::Onboarding { .. } => tr.onboarding_title,
+fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCache) {
+    let lang = st.active_language();
+    let tr = lang.strings();
+
+    win.set_tr(build_ui_texts(lang));
+    win.set_error_message(st.error_msg.as_deref().unwrap_or("").into());
+    win.set_sc_dirs(to_string_model(st.config.sc_base_dirs.iter().map(String::as_str)));
+
+    if win.get_passphrase_text().as_str() != st.passphrase_input {
+        win.set_passphrase_text(st.passphrase_input.as_str().into());
     }
-    .to_string();
+    win.set_show_passphrase(st.show_passphrase);
+    win.set_passphrase_saved_hint(st.passphrase_originally_set && !st.passphrase_dirty);
+    if win.get_port_text().as_str() != st.port_input {
+        win.set_port_text(st.port_input.as_str().into());
+    }
+    let is_testing = st.testing_connection.lock().map(|g| *g).unwrap_or(false);
+    win.set_is_testing(is_testing);
+    let (test_text, test_level) = st.test_result_display(tr);
+    win.set_test_result_text(test_text.into());
+    win.set_test_result_level(test_level);
 
-    let saved_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let saved_flag_clone = Arc::clone(&saved_flag);
-
-    let (init_size, min_size) = match mode {
-        WindowMode::Settings => ([780.0, 680.0], [640.0, 520.0]),
-        WindowMode::Onboarding { .. } => ([680.0, 540.0], [580.0, 460.0]),
+    let (rendered, is_live) = st.build_live_preview(lang);
+    let (tel_status_text, tel_status_level, live_connected) = st.telemetry_status_display(tr);
+    let timer_str = match st.config.layout.timer {
+        TimerMode::Off => String::new(),
+        TimerMode::ModeElapsed => "00:14:28".to_string(),
+        TimerMode::SessionElapsed => "01:22:05".to_string(),
     };
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(init_size)
-            .with_min_inner_size(min_size),
-        ..Default::default()
-    };
+    win.set_preview_details(rendered.details.into());
+    win.set_preview_state(rendered.state.into());
+    win.set_preview_hover(rendered.large_text.into());
+    win.set_preview_timer(timer_str.into());
+    win.set_preview_large_icon(icons.get_large(&rendered.large_image));
+    if let Some(ref sm) = rendered.small_image {
+        win.set_preview_has_small_icon(true);
+        win.set_preview_small_icon(icons.get_small(sm));
+    } else {
+        win.set_preview_has_small_icon(false);
+    }
+    win.set_live_connected(live_connected);
+    win.set_show_live_data(is_live);
+    win.set_telemetry_status_text(tel_status_text.into());
+    win.set_telemetry_status_level(tel_status_level);
 
-    let _ = eframe::run_native(
-        &initial_title,
-        options,
-        Box::new(move |cc| {
-            apply_cockpit_theme(&cc.egui_ctx);
-            let app = SettingsApp::new(config, write_path, mode);
-            Ok(Box::new(SavedTrackingApp {
-                inner: app,
-                saved_flag: saved_flag_clone,
-            }))
-        }),
-    );
-
-    saved_flag.load(std::sync::atomic::Ordering::SeqCst)
+    win.set_active_preset(preset_to_index(st.config.layout.preset));
+    win.set_autostart_enabled(st.autostart_enabled);
+    win.set_require_running_process(st.config.require_running_process);
 }
 
 /// Öffnet das Einstellungsfenster. Gibt `true` zurück, wenn gespeichert wurde.
 pub fn run_settings_window() -> bool {
-    run_window(WindowMode::Settings)
+    let read_path = resolve_config_path();
+    let write_path = resolve_writable_config_path();
+    let config = Config::load(&read_path);
+
+    let Ok(win) = SettingsWindow::new() else {
+        return false;
+    };
+    let icons = Rc::new(IconCache::load());
+    let state = Rc::new(RefCell::new(SettingsState::new(config, write_path, false)));
+
+    sync_settings_ui(&win, &state.borrow(), &icons);
+
+    macro_rules! bind {
+        ($method:ident, |$st:ident, $w:ident $(, $arg:ident)*| $body:block) => {{
+            let st_rc = Rc::clone(&state);
+            let icons_rc = Rc::clone(&icons);
+            let weak = win.as_weak();
+            win.$method(move |$($arg),*| {
+                #[allow(unused_mut)]
+                let mut $st = st_rc.borrow_mut();
+                $st.status_msg = None;
+                if let Some($w) = weak.upgrade() {
+                    $body
+                    sync_settings_ui(&$w, &$st, &icons_rc);
+                }
+            });
+        }};
+    }
+
+    bind!(on_scenario_changed, |st, _w, idx| {
+        if let Some(&sc) = ALL_SCENARIOS.get(idx as usize) {
+            st.preview_scenario = sc;
+        }
+    });
+    bind!(on_use_live_toggled, |st, _w, v| {
+        st.use_live_preview = v;
+    });
+    bind!(on_select_preset, |st, _w, idx| {
+        apply_preset_by_index(&mut st.config, idx);
+    });
+    bind!(on_move_block_up, |st, _w, id| {
+        if let Some(b) = block_from_id(id) {
+            st.config.layout.move_block(b, -1);
+        }
+    });
+    bind!(on_move_block_down, |st, _w, id| {
+        if let Some(b) = block_from_id(id) {
+            st.config.layout.move_block(b, 1);
+        }
+    });
+    bind!(on_move_block_slot, |st, _w, id, target| {
+        if let Some(b) = block_from_id(id) {
+            let slot = match target {
+                0 => BlockSlot::Details,
+                1 => BlockSlot::State,
+                _ => BlockSlot::Hidden,
+            };
+            st.config.layout.set_block_slot(b, slot);
+            if slot != BlockSlot::Hidden {
+                st.config.enable_gate_for_block(b);
+            }
+        }
+    });
+    bind!(on_select_separator, |st, _w, idx| {
+        st.config.layout.separator = match idx {
+            1 => SeparatorStyle::Pipe,
+            2 => SeparatorStyle::Dash,
+            3 => SeparatorStyle::Slash,
+            _ => SeparatorStyle::Bullet,
+        };
+        st.config.layout.mark_custom();
+    });
+    bind!(on_select_location_detail, |st, _w, idx| {
+        st.config.layout.location_detail = if idx == 1 {
+            LocationDetail::Full
+        } else {
+            LocationDetail::Short
+        };
+        st.config.layout.mark_custom();
+    });
+    bind!(on_select_large_img, |st, _w, idx| {
+        st.config.layout.large_image = if idx == 1 {
+            LargeImageMode::ManufacturerWhenSeated
+        } else {
+            LargeImageMode::StarCitizenLogo
+        };
+        st.config.layout.mark_custom();
+    });
+    bind!(on_select_large_txt, |st, _w, idx| {
+        st.config.layout.large_text = match idx {
+            1 => LargeTextMode::PlayerAndLocation,
+            2 => LargeTextMode::FullLocationPath,
+            3 => LargeTextMode::ShipName,
+            _ => LargeTextMode::ModeAndBuild,
+        };
+        st.config.layout.mark_custom();
+    });
+    bind!(on_select_small_img, |st, _w, idx| {
+        st.config.layout.small_image = if idx == 1 {
+            SmallImageMode::Off
+        } else {
+            SmallImageMode::ManufacturerWhenSeated
+        };
+        st.config.layout.mark_custom();
+    });
+    bind!(on_select_small_txt, |st, _w, idx| {
+        st.config.layout.small_text = match idx {
+            1 => SmallTextMode::RoleAndShip,
+            2 => SmallTextMode::OperatorMode,
+            _ => SmallTextMode::ShipName,
+        };
+        st.config.layout.mark_custom();
+    });
+    bind!(on_select_timer, |st, _w, idx| {
+        st.config.layout.timer = match idx {
+            1 => TimerMode::SessionElapsed,
+            2 => TimerMode::Off,
+            _ => TimerMode::ModeElapsed,
+        };
+        st.config.layout.mark_custom();
+    });
+
+    bind!(on_toggle_use_telemetry, |st, _w, v| {
+        st.config.use_telemetry = v;
+        let pass = (!st.passphrase_input.trim().is_empty()).then(|| st.passphrase_input.clone());
+        st.live_telemetry
+            .reconfigure(st.config.use_telemetry, st.config.telemetry_port, pass);
+    });
+    bind!(on_passphrase_edited, |st, _w, val| {
+        st.passphrase_input = val.to_string();
+        st.passphrase_dirty = true;
+    });
+    bind!(on_toggle_show_passphrase, |st, _w| {
+        st.show_passphrase = !st.show_passphrase;
+    });
+    bind!(on_clear_passphrase, |st, _w| {
+        st.passphrase_input.clear();
+        st.passphrase_dirty = true;
+    });
+    bind!(on_port_edited, |st, _w, val| {
+        st.port_input = val.to_string();
+        if let Ok(p) = st.port_input.trim().parse::<u16>() {
+            if p >= 1024 {
+                st.config.telemetry_port = p;
+            }
+        }
+    });
+    bind!(on_test_connection, |st, _w| {
+        st.trigger_connection_test();
+    });
+    bind!(on_apply_cfg, |st, _w| {
+        match telemetry_setup::apply_telemetry_setup(&st.config.sc_base_dirs) {
+            Ok(new_status) => {
+                st.telemetry_status = new_status;
+                st.telemetry_setup_applied = true;
+                st.error_msg = None;
+            }
+            Err(err) => st.error_msg = Some(err),
+        }
+    });
+    bind!(on_refresh_cfg, |st, _w| {
+        st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
+    });
+
+    bind!(on_toggle_privacy, |st, _w, id, checked| {
+        apply_privacy_toggle(&mut st.config, id, checked);
+    });
+
+    bind!(on_select_language, |st, _w, idx| {
+        st.config.language = match idx {
+            1 => "de",
+            2 => "en",
+            3 => "fr",
+            _ => "auto",
+        }
+        .to_string();
+    });
+    bind!(on_select_env, |st, _w, idx| {
+        st.config.preferred_env = match idx {
+            1 => "LIVE",
+            2 => "PTU",
+            3 => "EPTU",
+            4 => "TECH-PREVIEW",
+            _ => "",
+        }
+        .to_string();
+    });
+    bind!(on_add_sc_dir, |st, _w| {
+        let tr = st.active_language().strings();
+        if let Some(picked) = wizard::pick_folder(tr.wizard_folder_picker_title) {
+            wizard::upsert_sc_base_dir(&mut st.config.sc_base_dirs, &picked);
+            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
+        }
+    });
+    bind!(on_remove_sc_dir, |st, _w, idx| {
+        let idx = idx as usize;
+        if idx < st.config.sc_base_dirs.len() {
+            st.config.sc_base_dirs.remove(idx);
+            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
+        }
+    });
+    bind!(on_toggle_require_process, |st, _w, v| {
+        st.config.require_running_process = v;
+    });
+    bind!(on_toggle_autostart, |st, _w, v| {
+        st.autostart_enabled = v;
+    });
+
+    bind!(on_reset_defaults, |st, _w| {
+        let preserved_dirs = st.config.sc_base_dirs.clone();
+        let preserved_setup = st.config.setup_completed;
+        st.config = Config::default();
+        st.config.sc_base_dirs = preserved_dirs;
+        st.config.setup_completed = preserved_setup;
+        st.port_input = st.config.telemetry_port.to_string();
+        st.error_msg = None;
+    });
+    {
+        let weak = win.as_weak();
+        win.on_cancel_clicked(move || {
+            if let Some(w) = weak.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_save_clicked(move || {
+            let mut st = st_rc.borrow_mut();
+            if let Some(w) = weak.upgrade() {
+                match st.save_all() {
+                    Ok(()) => {
+                        st.saved = true;
+                        st.error_msg = None;
+                        let saved_text = match st.active_language() {
+                            Language::De => "Gespeichert",
+                            Language::En => "Saved",
+                            Language::Fr => "Enregistré",
+                        };
+                        st.status_msg = Some(saved_text.to_string());
+                        sync_settings_ui(&w, &st, &icons_rc);
+                    }
+                    Err(err) => {
+                        st.status_msg = None;
+                        st.error_msg = Some(err);
+                        sync_settings_ui(&w, &st, &icons_rc);
+                    }
+                }
+            }
+        });
+    }
+
+    // Periodic timer to refresh live telemetry preview & async connection test status
+    let timer = Timer::default();
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
+            if let Some(w) = weak.upgrade() {
+                let st = st_rc.borrow();
+                sync_settings_ui(&w, &st, &icons_rc);
+            }
+        });
+    }
+
+    let _ = win.run();
+    drop(timer);
+    let saved = state.borrow().saved;
+    saved
 }
 
 /// Öffnet den integrierten 3-Schritt-Onboarding-Assistenten. Gibt `true` zurück, wenn abgeschlossen.
 pub fn run_onboarding_window() -> bool {
-    run_window(WindowMode::Onboarding { step: 0 })
-}
+    let read_path = resolve_config_path();
+    let write_path = resolve_writable_config_path();
+    let config = Config::load(&read_path);
 
-struct SavedTrackingApp {
-    inner: SettingsApp,
-    saved_flag: Arc<std::sync::atomic::AtomicBool>,
-}
+    let Ok(win) = OnboardingWindow::new() else {
+        return false;
+    };
+    let icons = Rc::new(IconCache::load());
+    let state = Rc::new(RefCell::new(SettingsState::new(config, write_path, true)));
 
-impl eframe::App for SavedTrackingApp {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.inner.update(ctx, frame);
-        if self.inner.saved {
-            self.saved_flag
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+    sync_onboarding_ui(&win, &state.borrow(), &icons);
+
+    macro_rules! bind_ob {
+        ($method:ident, |$st:ident, $w:ident $(, $arg:ident)*| $body:block) => {{
+            let st_rc = Rc::clone(&state);
+            let icons_rc = Rc::clone(&icons);
+            let weak = win.as_weak();
+            win.$method(move |$($arg),*| {
+                #[allow(unused_mut)]
+                let mut $st = st_rc.borrow_mut();
+                if let Some($w) = weak.upgrade() {
+                    $body
+                    sync_onboarding_ui(&$w, &$st, &icons_rc);
+                }
+            });
+        }};
     }
+
+    bind_ob!(on_add_sc_dir, |st, _w| {
+        let tr = st.active_language().strings();
+        if let Some(picked) = wizard::pick_folder(tr.wizard_folder_picker_title) {
+            wizard::upsert_sc_base_dir(&mut st.config.sc_base_dirs, &picked);
+            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
+        }
+    });
+    bind_ob!(on_remove_sc_dir, |st, _w, idx| {
+        let idx = idx as usize;
+        if idx < st.config.sc_base_dirs.len() {
+            st.config.sc_base_dirs.remove(idx);
+            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
+        }
+    });
+    bind_ob!(on_passphrase_edited, |st, _w, val| {
+        st.passphrase_input = val.to_string();
+        st.passphrase_dirty = true;
+    });
+    bind_ob!(on_toggle_show_passphrase, |st, _w| {
+        st.show_passphrase = !st.show_passphrase;
+    });
+    bind_ob!(on_clear_passphrase, |st, _w| {
+        st.passphrase_input.clear();
+        st.passphrase_dirty = true;
+    });
+    bind_ob!(on_port_edited, |st, _w, val| {
+        st.port_input = val.to_string();
+        if let Ok(p) = st.port_input.trim().parse::<u16>() {
+            if p >= 1024 {
+                st.config.telemetry_port = p;
+            }
+        }
+    });
+    bind_ob!(on_test_connection, |st, _w| {
+        st.trigger_connection_test();
+    });
+    bind_ob!(on_select_preset, |st, _w, idx| {
+        apply_preset_by_index(&mut st.config, idx);
+    });
+    bind_ob!(on_toggle_autostart, |st, _w, v| {
+        st.autostart_enabled = v;
+    });
+    bind_ob!(on_toggle_require_process, |st, _w, v| {
+        st.config.require_running_process = v;
+    });
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_finish_clicked(move || {
+            let mut st = st_rc.borrow_mut();
+            if let Some(w) = weak.upgrade() {
+                match st.save_all() {
+                    Ok(()) => {
+                        st.saved = true;
+                        let _ = w.hide();
+                    }
+                    Err(err) => {
+                        st.error_msg = Some(err);
+                        sync_onboarding_ui(&w, &st, &icons_rc);
+                    }
+                }
+            }
+        });
+    }
+
+    let timer = Timer::default();
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
+            if let Some(w) = weak.upgrade() {
+                let st = st_rc.borrow();
+                sync_onboarding_ui(&w, &st, &icons_rc);
+            }
+        });
+    }
+
+    let _ = win.run();
+    drop(timer);
+    let saved = state.borrow().saved;
+    saved
 }

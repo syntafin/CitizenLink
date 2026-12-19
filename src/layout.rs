@@ -78,6 +78,7 @@ impl SeparatorStyle {
         }
     }
 
+    #[allow(dead_code)]
     pub fn preview_symbol(self) -> &'static str {
         match self {
             Self::Bullet => "•",

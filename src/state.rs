@@ -318,7 +318,7 @@ impl PresenceState {
 
         let render_block = |block: PresenceBlock| -> Option<String> {
             match block {
-                PresenceBlock::ModeAndSystem => Some(format!("PU{env_suffix}: {resolved_system}")),
+                PresenceBlock::ModeAndSystem => Some(resolved_system.to_string()),
                 PresenceBlock::Location => {
                     if !config.show_location {
                         return None;
@@ -592,7 +592,7 @@ impl PresenceState {
             .collect();
 
         let details = if details_parts.is_empty() {
-            format!("PU{env_suffix}: {resolved_system}")
+            resolved_system.to_string()
         } else {
             details_parts.join(sep)
         };
@@ -1172,7 +1172,7 @@ mod tests {
         });
 
         let r1 = s.render_with_telemetry(Language::De, &cfg, Some(&snap));
-        assert_eq!(r1.details, "PU: Stanton • EU • Orison");
+        assert_eq!(r1.details, "Stanton • EU • Orison");
         assert_eq!(r1.state, "Geschütz: Aegis Hammerhead • SCM");
         assert_eq!(r1.small_image.as_deref(), Some("aegis"));
 
@@ -1203,7 +1203,7 @@ mod tests {
         cfg.layout.separator = SeparatorStyle::Pipe;
 
         let rendered = state.render_with_telemetry(Language::De, &cfg, Some(&snap));
-        assert!(rendered.details.contains("PU (LIVE): Stanton | EU (EU-042)"));
+        assert!(rendered.details.contains("Stanton | EU (EU-042)"));
         assert!(rendered.details.contains("CrimeStat 3"));
         assert!(rendered.state.contains("Quantum → microTech (01:38)"));
         assert!(rendered.state.contains("VHRT Group Bounty (2/3)"));
@@ -1215,7 +1215,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.layout.apply_preset(LayoutPreset::PrivacyStreamer);
         let rendered = state.render_with_telemetry(Language::En, &cfg, Some(&snap));
-        assert_eq!(rendered.details, "PU (LIVE): Stanton");
+        assert_eq!(rendered.details, "Stanton");
         assert!(!rendered.details.contains("Orison"));
         assert!(!rendered.state.contains("CrimeStat"));
     }

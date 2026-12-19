@@ -6,7 +6,7 @@ A Windows system tray application written in Rust that reads Star Citizen's `Gam
 
 - **Log-based state tracking:** Parses `Game.log` for game mode (Startup, Main Menu, Loading, Persistent Universe, Arena Commander), player name, system, shard, region, location, jurisdiction, armistice/hangar/quantum status, and current ship with manufacturer icons.
 - **Official CIG Star Citizen SDK Telemetry (`sc-telemetry-client` / `sc-telemetry-proto`):** Connects to Star Citizen's official local `GameTelemetryService` (`127.0.0.1:2942`) using your in-game **Game Telemetry Passphrase** (stored encrypted via Windows DPAPI). Enriches Discord Rich Presence with live location hierarchy, Quantum Travel destination & ETA, Operator Mode (Mining, Salvage, Scanning, Turret, Refuel), tracked contract & progress, CrimeStat, crew role, flight mode, downed/combat alerts, vitals, environment, optional aUEC balance, and optional server FPS/ping — falling back seamlessly to `Game.log` whenever telemetry is disabled or unavailable.
-- **Customizable Presence Layout & Live Preview (`egui`):** Choose from built-in presets (*Standard*, *Compact*, *Detailed Pilot*, *Streamer / Privacy*) or freely arrange which data blocks appear on Line 1 (`details`) and Line 2 (`state`), pick separators (`•`, `|`, `—`, `/`), icons, hover texts, and timer mode — with an interactive Discord card live preview (supporting both preset scenarios and live in-game data) and multi-language support (DE / EN / FR).
+- **Customizable Presence Layout & Live Preview (`Slint` Fluent UI):** Choose from built-in presets (*Standard*, *Compact*, *Detailed Pilot*, *Streamer / Privacy*) or freely arrange which data blocks appear on Line 1 (`details`) and Line 2 (`state`), pick separators (`•`, `|`, `—`, `/`), icons, hover texts, and timer mode — with an interactive Discord card live preview (supporting both preset scenarios and live in-game data) and multi-language support (DE / EN / FR).
 - **Multi-environment support:** Searches configured base directories for `LIVE`, `PTU`, `EPTU`, and `TECH-PREVIEW`, or locks to a specific environment via `preferred_env`.
 - **Process check:** Automatically clears Discord Rich Presence when `StarCitizen.exe` is not running (configurable via `require_running_process`).
 - **System tray integration:** Runs in the Windows tray with controls to pause/resume, pick the Star Citizen folder, switch the preferred environment (`Auto`, `LIVE`, `PTU`, `EPTU`, `TECH-PREVIEW`), toggle the running-process check and Windows autostart, open `config.toml`, re-run the setup wizard, and quit.
@@ -102,7 +102,7 @@ cargo test --locked
 | `src/state.rs` | Presence state machine and Discord Rich Presence formatting |
 | `src/discord.rs` | Discord IPC client wrapper |
 | `src/i18n.rs` | Multi-language strings (`de`, `en`, `fr`) and Windows locale detection |
-| `src/settings_ui.rs` | `egui`/`eframe` settings window with descriptions and live preview |
+| `src/settings_ui.rs` | `Slint` (`fluent-dark`) settings & onboarding window with live preview |
 | `src/telemetry.rs` | Local HTTP/2 gRPC + Protobuf client for Star Citizen telemetry |
 | `src/autostart.rs` | Windows registry (`HKCU\...\Run`) autostart management |
 | `src/updater.rs` | GitHub Releases self-updater |
@@ -154,4 +154,4 @@ Publishing a GitHub release triggers `.github/workflows/release.yml`, which runs
 
 ## License & Notices
 
-This project's original code is licensed under the MIT License (see [LICENSE](LICENSE)). It integrates the official [Star Citizen SDK](https://github.com/cig-oss/starcitizen-sdk), which is licensed under the Star Citizen Developer Terms and Licence for free, non-commercial Star Citizen projects. This is an **unofficial and independent** community project. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
+This project is licensed under the **GNU General Public License v3.0 (GPLv3)** (see [LICENSE](LICENSE)) and uses [Slint](https://slint.dev) for its native Fluent UI. It integrates the official [Star Citizen SDK](https://github.com/cig-oss/starcitizen-sdk), which is licensed under the Star Citizen Developer Terms and Licence for free, non-commercial Star Citizen projects. This is an **unofficial and independent** community project. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
