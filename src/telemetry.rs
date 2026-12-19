@@ -207,6 +207,7 @@ pub struct TelemetrySnapshot {
     pub external_temperature: Option<f32>,
     pub ambient_radiation: Option<f32>,
     pub vehicle: Option<VehicleTelemetry>,
+    pub last_vehicle: Option<VehicleTelemetry>,
     pub debug: Option<DebugTelemetry>,
 }
 
@@ -235,6 +236,7 @@ impl Default for TelemetrySnapshot {
             external_temperature: None,
             ambient_radiation: None,
             vehicle: None,
+            last_vehicle: None,
             debug: None,
         }
     }
@@ -260,6 +262,9 @@ impl TelemetrySnapshot {
                 Some(GameState::InGame) => GameSessionState::InGame,
                 _ => GameSessionState::Unknown,
             };
+            if self.game_state == GameSessionState::FrontEnd {
+                self.last_vehicle = None;
+            }
             self.menu_open = game.menu_open;
             let trimmed_mode = game.game_mode.trim();
             self.game_mode = if trimmed_mode.is_empty() {
@@ -548,7 +553,7 @@ impl TelemetrySnapshot {
                     }
                 });
 
-                self.vehicle = Some(VehicleTelemetry {
+                let vehicle = VehicleTelemetry {
                     display_name: vs.name.trim().to_string(),
                     class_name: vs.class_name.trim().to_string(),
                     manufacturer: vs.manufacturer.trim().to_string(),
@@ -561,7 +566,9 @@ impl TelemetrySnapshot {
                     shields_level: vs.shields.as_ref().map(|s| s.level),
                     under_fire,
                     missile_warning,
-                });
+                };
+                self.last_vehicle = Some(vehicle.clone());
+                self.vehicle = Some(vehicle);
             } else {
                 self.vehicle = None;
             }
@@ -1374,5 +1381,43 @@ mod tests {
             observed_incap,
             "ActorDowned-Event darf bei schnellem Frame-Burst nicht verloren gehen"
         );
+    }
+
+    #[test]
+    fn remembers_last_vehicle_on_foot_and_clears_in_frontend() {
+        let mut snap = TelemetrySnapshot::default();
+        let mut latch = ContractLatch::default();
+
+        // Seated im Schiff -> vehicle und last_vehicle gesetzt
+        let seated = rich_sample_frame(1);
+        snap.apply_frame(&seated, &mut latch);
+        assert!(snap.vehicle.is_some());
+        assert_eq!(
+            snap.last_vehicle.as_ref().map(|v| v.class_name.as_str()),
+            snap.vehicle.as_ref().map(|v| v.class_name.as_str())
+        );
+        let expected_class = snap.last_vehicle.as_ref().unwrap().class_name.clone();
+
+        // Aussteigen (OnFoot) -> vehicle = None, last_vehicle bleibt erhalten
+        let mut on_foot = rich_sample_frame(2);
+        on_foot.actor.as_mut().unwrap().state.as_mut().unwrap().locomotion =
+            ActorLocomotionState::OnFoot as i32;
+        on_foot.vehicle = None;
+        snap.apply_frame(&on_foot, &mut latch);
+        assert!(snap.vehicle.is_none());
+        assert_eq!(
+            snap.last_vehicle.as_ref().map(|v| v.class_name.as_str()),
+            Some(expected_class.as_str())
+        );
+
+        // Zurück ins Hauptmenü (FrontEnd) -> last_vehicle wird zurückgesetzt
+        let mut frontend = rich_sample_frame(3);
+        frontend.game.as_mut().unwrap().state = GameState::FrontEnd as i32;
+        frontend.actor.as_mut().unwrap().state.as_mut().unwrap().locomotion =
+            ActorLocomotionState::OnFoot as i32;
+        frontend.vehicle = None;
+        snap.apply_frame(&frontend, &mut latch);
+        assert!(snap.vehicle.is_none());
+        assert!(snap.last_vehicle.is_none());
     }
 }

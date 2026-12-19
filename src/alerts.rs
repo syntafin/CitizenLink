@@ -1,6 +1,6 @@
 use crate::i18n::Language;
-use crate::state::{GameMode, PresenceState};
-use crate::telemetry::{ActorVitalState, LocomotionState, TelemetrySnapshot};
+use crate::state::{prettify_vehicle_class, GameMode, PresenceState};
+use crate::telemetry::{ActorVitalState, LocomotionState, TelemetrySnapshot, VehicleTelemetry};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
@@ -349,12 +349,11 @@ impl DownedContext {
         let vehicle = tel
             .vehicle
             .as_ref()
-            .map(|v| {
-                if !v.display_name.trim().is_empty() {
-                    v.display_name.clone()
-                } else {
-                    v.class_name.clone()
-                }
+            .and_then(format_telemetry_vehicle_name)
+            .or_else(|| {
+                tel.last_vehicle
+                    .as_ref()
+                    .and_then(format_telemetry_vehicle_name)
             })
             .or(log_ship);
 
@@ -522,6 +521,19 @@ impl DownedTrigger {
             return Some(DownedTriggerEvent::BecameIncapacitated(ctx));
         }
 
+        None
+    }
+}
+
+fn format_telemetry_vehicle_name(v: &VehicleTelemetry) -> Option<String> {
+    let disp = v.display_name.trim();
+    if !disp.is_empty() && !disp.contains('_') {
+        Some(disp.to_string())
+    } else if !v.class_name.trim().is_empty() {
+        Some(prettify_vehicle_class(v.class_name.trim()))
+    } else if !disp.is_empty() {
+        Some(disp.to_string())
+    } else {
         None
     }
 }
@@ -765,10 +777,14 @@ pub fn build_discord_embed_payload(
     }
 
     if let Some(v) = &ctx.vehicle {
-        let lbl = match lang {
-            Language::De => "Schiff / Fahrzeug",
-            Language::Fr => "Vaisseau / Véhicule",
-            Language::En => "Ship / Vehicle",
+        let is_out_of_vehicle = matches!(ctx.locomotion.as_str(), "on_foot" | "eva");
+        let lbl = match (is_out_of_vehicle, lang) {
+            (true, Language::De) => "Letztes Schiff / Fahrzeug",
+            (true, Language::Fr) => "Dernier vaisseau / véhicule",
+            (true, Language::En) => "Last Ship / Vehicle",
+            (false, Language::De) => "Schiff / Fahrzeug",
+            (false, Language::Fr) => "Vaisseau / Véhicule",
+            (false, Language::En) => "Ship / Vehicle",
         };
         fields.push(serde_json::json!({ "name": lbl, "value": v, "inline": true }));
     }
@@ -1321,5 +1337,44 @@ mod tests {
             .as_str()
             .is_some_and(|u| u.ends_with("/images/app_icon.png")));
         assert!(embed["embeds"][0]["fields"].as_array().unwrap().len() >= 5);
+    }
+
+    #[test]
+    fn on_foot_and_eva_prefer_last_telemetry_vehicle_over_stale_log_ship() {
+        let mut state = make_pu_state();
+        if let GameMode::PersistentUniverse { ship, .. } = &mut state.mode {
+            *ship = Some("Drake Ironclad".to_string());
+        }
+
+        let mut snap = TelemetrySnapshot::default();
+        snap.locomotion = LocomotionState::OnFoot;
+        snap.vehicle = None;
+        snap.last_vehicle = Some(VehicleTelemetry {
+            display_name: "ANVL_C8X_Pisces_Expedition".to_string(),
+            class_name: "ANVL_C8X_Pisces_Expedition".to_string(),
+            manufacturer: "Anvil Aerospace".to_string(),
+            kind: crate::telemetry::VehicleKind::Spaceship,
+            is_landed: true,
+            master_mode: crate::telemetry::MasterMode::Scm,
+            quantum_spooled: false,
+            quantum: None,
+            health: Some(1.0),
+            shields_level: Some(1.0),
+            under_fire: false,
+            missile_warning: false,
+        });
+
+        let cfg = DownedAlertConfig::default();
+        let ctx = DownedContext::from_state(&state, &snap, &cfg);
+        assert_eq!(ctx.locomotion, "on_foot");
+        assert_eq!(ctx.vehicle.as_deref(), Some("Anvil C8X Pisces Expedition"));
+
+        let embed = build_discord_embed_payload(&ctx, &[], "", "", Language::De);
+        let fields = embed["embeds"][0]["fields"].as_array().unwrap();
+        let vehicle_field = fields
+            .iter()
+            .find(|f| f["name"] == "Letztes Schiff / Fahrzeug")
+            .expect("expected last vehicle field for on_foot");
+        assert_eq!(vehicle_field["value"], "Anvil C8X Pisces Expedition");
     }
 }
