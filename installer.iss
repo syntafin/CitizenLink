@@ -1,5 +1,5 @@
-#ifndef AppVersion
-  #define AppVersion "0.1.0"
+﻿#ifndef AppVersion
+  #define AppVersion "0.3.0"
 #endif
 
 [Setup]
@@ -17,8 +17,24 @@ Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
 
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl"
+
+[CustomMessages]
+english.AutostartTask=Start with Windows (Autostart)
+german.AutostartTask=Mit Windows starten (Autostart)
+french.AutostartTask=Démarrer avec Windows (Démarrage automatique)
+english.OptionsGroup=Options:
+german.OptionsGroup=Optionen:
+french.OptionsGroup=Options :
+english.LaunchAfterInstall=Launch Star Citizen Presence now
+german.LaunchAfterInstall=Star Citizen Presence jetzt starten
+french.LaunchAfterInstall=Lancer Star Citizen Presence maintenant
+
 [Tasks]
-Name: "autostart"; Description: "Mit Windows starten (Autostart)"; GroupDescription: "Optionen:"
+Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:OptionsGroup}"
 
 [Files]
 Source: "target\release\star-citizen-presence.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -31,4 +47,4 @@ Name: "{group}\Star Citizen Presence"; Filename: "{app}\star-citizen-presence.ex
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "StarCitizenPresence"; ValueData: """{app}\star-citizen-presence.exe"""; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\star-citizen-presence.exe"; Description: "Star Citizen Presence jetzt starten"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\star-citizen-presence.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
