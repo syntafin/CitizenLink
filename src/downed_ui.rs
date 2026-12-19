@@ -6,7 +6,10 @@ use crate::config::{resolve_config_path, Config};
 use crate::i18n::Language;
 use crate::secret_store;
 use crate::settings_ui::{AlertEndpointChoice, DownedAlertTexts, DownedAlertWindow};
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode as SlintTimerMode, VecModel};
+use slint::{
+    ComponentHandle, ModelRc, PhysicalPosition, SharedString, Timer, TimerMode as SlintTimerMode,
+    VecModel, WindowPosition,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -224,6 +227,10 @@ pub fn run_downed_alert_window(ctx: DownedContext) {
     };
     win.set_tr(build_texts(lang));
 
+    // Monitor des aktiven Fensters (z. B. Star Citizen) VOR win.show() ermitteln
+    #[cfg(windows)]
+    let target_work_area = active_monitor_work_area();
+
     let endpoints: Vec<(AlertEndpoint, bool)> = config
         .downed_alerts
         .endpoints
@@ -299,6 +306,20 @@ pub fn run_downed_alert_window(ctx: DownedContext) {
         win.on_dismiss_clicked(move || {
             if let Some(w) = weak.upgrade() {
                 let _ = w.hide();
+            }
+        });
+    }
+
+    {
+        let weak = win.as_weak();
+        win.on_drag_window(move |dx, dy| {
+            if let Some(w) = weak.upgrade() {
+                let scale = w.window().scale_factor();
+                let pos = w.window().position();
+                let nx = pos.x + (dx * scale).round() as i32;
+                let ny = pos.y + (dy * scale).round() as i32;
+                w.window()
+                    .set_position(WindowPosition::Physical(PhysicalPosition::new(nx, ny)));
             }
         });
     }
@@ -426,6 +447,83 @@ pub fn run_downed_alert_window(ctx: DownedContext) {
         });
     }
 
+    if win.show().is_ok() {
+        #[cfg(windows)]
+        if let Some(work_area) = target_work_area {
+            center_window_in_rect(&win, work_area);
+        }
+    }
+
     let _ = win.run();
     drop(timer);
+}
+
+#[cfg(windows)]
+fn active_monitor_work_area() -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    unsafe {
+        let fg = GetForegroundWindow();
+        let flags = if fg.is_null() {
+            MONITOR_DEFAULTTOPRIMARY
+        } else {
+            MONITOR_DEFAULTTONEAREST
+        };
+        let hmon = MonitorFromWindow(fg, flags);
+        if hmon.is_null() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            rcMonitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rcWork: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            dwFlags: 0,
+        };
+        if GetMonitorInfoW(hmon, &mut info) != 0 {
+            let r = info.rcWork;
+            Some((r.left, r.top, r.right, r.bottom))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn center_window_in_rect(win: &DownedAlertWindow, work_area: (i32, i32, i32, i32)) {
+    let (left, top, right, bottom) = work_area;
+    let scale = win.window().scale_factor().max(1.0);
+    let size = win.window().size();
+    let w = if size.width > 0 {
+        size.width as i32
+    } else {
+        (500.0 * scale).round() as i32
+    };
+    let h = if size.height > 0 {
+        size.height as i32
+    } else {
+        (500.0 * scale).round() as i32
+    };
+
+    let area_w = (right - left).max(1);
+    let area_h = (bottom - top).max(1);
+    let x = left + ((area_w - w) / 2).max(0);
+    let y = top + ((area_h - h) / 2).max(0);
+
+    win.window()
+        .set_position(WindowPosition::Physical(PhysicalPosition::new(x, y)));
 }

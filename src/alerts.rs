@@ -857,8 +857,12 @@ pub fn build_discord_embed_payload(
         }));
     }
 
+    const DISCORD_WEBHOOK_AVATAR_URL: &str =
+        "https://raw.githubusercontent.com/syntafin/StarCitizen-RPC/main/images/app_icon.png";
+
     let mut body = serde_json::json!({
         "username": "Star Citizen Presence",
+        "avatar_url": DISCORD_WEBHOOK_AVATAR_URL,
         "embeds": [{
             "title": title,
             "color": 0xE74C3C,
@@ -1313,6 +1317,9 @@ mod tests {
 
         let embed = build_discord_embed_payload(&ctx, &tags, "2 hostiles", "<@&123>", Language::De);
         assert_eq!(embed["content"], "<@&123>");
+        assert!(embed["avatar_url"]
+            .as_str()
+            .is_some_and(|u| u.ends_with("/images/app_icon.png")));
         assert!(embed["embeds"][0]["fields"].as_array().unwrap().len() >= 5);
     }
 }

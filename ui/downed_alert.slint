@@ -1,5 +1,5 @@
 import { Button, LineEdit, ScrollView } from "std-widgets.slint";
-import { Theme, Card, ChoicePill } from "common.slint";
+import { Theme, ChoicePill } from "common.slint";
 
 export struct AlertEndpointChoice {
     id: string,
@@ -32,6 +32,73 @@ export struct DownedAlertTexts {
     btn-dismiss: string,
 }
 
+component PopupCard inherits Rectangle {
+    in property <length> content-spacing: 8px;
+
+    background: Theme.bg-card;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: root.content-spacing;
+        @children
+    }
+}
+
+component EndpointRow inherits Rectangle {
+    in property <AlertEndpointChoice> ep;
+    callback clicked();
+
+    background: root.ep.selected ? Theme.accent-bg : #1b1e23;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.ep.selected ? Theme.accent : Theme.border-subtle;
+    height: 36px;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.ep.selected ? "☑" : "☐";
+                font-size: 14px;
+                color: root.ep.selected ? Theme.accent : Theme.text-muted;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.ep.name;
+                font-size: 13px;
+                font-weight: root.ep.selected ? 600 : 400;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+
+        Text {
+            text: root.ep.kind-label;
+            font-size: 11px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component DownedAlertWindow inherits Window {
     in property <DownedAlertTexts> tr;
     in property <bool> is-test: false;
@@ -60,20 +127,17 @@ export component DownedAlertWindow inherits Window {
     callback note-edited(string);
     callback send-clicked();
     callback dismiss-clicked();
+    callback drag-window(length, length);
 
     title: root.tr.window-title;
     icon: @image-url("../images/app_icon.png");
     background: Theme.bg-window;
     always-on-top: true;
-    preferred-width: 490px;
-    preferred-height: 560px;
-    min-width: 440px;
-    min-height: 460px;
+    no-frame: true;
+    preferred-width: 500px;
+    min-width: 460px;
 
     FocusScope {
-        width: 100%;
-        height: 100%;
-
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.dismiss-clicked();
@@ -82,244 +146,260 @@ export component DownedAlertWindow inherits Window {
             reject
         }
 
-        VerticalLayout {
-            spacing: 0px;
+        Rectangle {
+            background: Theme.bg-window;
+            border-width: 1px;
+            border-color: #6b2930;
 
-            // Alarm-Header
-            Rectangle {
-                background: #3a181c;
-                border-width: 0px;
+            VerticalLayout {
+                padding: 1px;
+                spacing: 0px;
 
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 6px;
+                // Alarm-Header (zieht das rahmenlose Fenster)
+                Rectangle {
+                    background: #3a181c;
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: space-between;
+                    TouchArea {
+                        mouse-cursor: grab;
+                        moved => {
+                            if (self.pressed) {
+                                root.drag-window(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 5px;
 
                         HorizontalLayout {
                             spacing: 8px;
-                            alignment: start;
+                            alignment: space-between;
 
-                            Text {
-                                text: "🚨";
-                                font-size: 18px;
-                                vertical-alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                Text {
+                                    text: "🚨";
+                                    font-size: 17px;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.tr.header-title;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                    color: #ff8a8a;
+                                    vertical-alignment: center;
+                                }
+
+                                if root.is-test : Rectangle {
+                                    background: #4a3a14;
+                                    border-radius: 4px;
+                                    height: 20px;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        alignment: center;
+                                        Text {
+                                            text: root.tr.test-badge;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            color: Theme.status-warn;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                             }
 
-                            Text {
-                                text: root.tr.header-title;
-                                font-size: 17px;
-                                font-weight: 700;
-                                color: #ff8a8a;
-                                vertical-alignment: center;
-                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
 
-                            if root.is-test : Rectangle {
-                                background: #4a3a14;
-                                border-radius: 4px;
-                                height: 22px;
+                                if root.countdown-text != "" : Text {
+                                    text: root.countdown-text;
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
 
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    alignment: center;
+                                Rectangle {
+                                    width: 26px;
+                                    height: 26px;
+                                    border-radius: 5px;
+                                    background: close-touch.has-hover ? #5a232a : transparent;
+
                                     Text {
-                                        text: root.tr.test-badge;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        color: Theme.status-warn;
+                                        text: "×";
+                                        font-size: 17px;
+                                        font-weight: 600;
+                                        color: close-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                        horizontal-alignment: center;
                                         vertical-alignment: center;
+                                    }
+
+                                    close-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.dismiss-clicked(); }
                                     }
                                 }
                             }
                         }
 
-                        if root.countdown-text != "" : Text {
-                            text: root.countdown-text;
+                        Text {
+                            text: root.tr.header-subtitle;
                             font-size: 12px;
-                            color: Theme.text-muted;
-                            vertical-alignment: center;
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
                         }
                     }
-
-                    Text {
-                        text: root.tr.header-subtitle;
-                        font-size: 13px;
-                        color: Theme.text-primary;
-                        wrap: word-wrap;
-                    }
                 }
-            }
 
-            Rectangle {
-                height: 1px;
-                background: #6b2930;
-            }
+                Rectangle {
+                    height: 1px;
+                    background: #6b2930;
+                }
 
-            ScrollView {
-                vertical-stretch: 1;
-
+                // Inhalt ohne globale Scrollbar
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 12px;
+                    padding: 14px;
+                    spacing: 10px;
                     alignment: start;
 
                     // Telemetrie-Zusammenfassung
-                    Card {
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 6px;
+                    PopupCard {
+                        content-spacing: 5px;
 
-                            if root.pilot-text != "" : HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: root.tr.summary-pilot;
-                                    font-size: 12px;
-                                    color: Theme.text-muted;
-                                    min-width: 96px;
-                                }
-                                Text {
-                                    text: root.pilot-text;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    color: Theme.text-primary;
-                                    overflow: elide;
-                                }
+                        if root.pilot-text != "" : HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.tr.summary-pilot;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                width: 96px;
                             }
-
-                            if root.location-text != "" : HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: root.tr.summary-location;
-                                    font-size: 12px;
-                                    color: Theme.text-muted;
-                                    min-width: 96px;
-                                }
-                                Text {
-                                    text: root.location-text;
-                                    font-size: 12px;
-                                    color: Theme.text-primary;
-                                    wrap: word-wrap;
-                                    horizontal-stretch: 1;
-                                }
+                            Text {
+                                text: root.pilot-text;
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                horizontal-alignment: left;
+                                horizontal-stretch: 1;
+                                overflow: elide;
                             }
+                        }
 
-                            if root.server-text != "" : HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: root.tr.summary-server;
-                                    font-size: 12px;
-                                    color: Theme.text-muted;
-                                    min-width: 96px;
-                                }
-                                Text {
-                                    text: root.server-text;
-                                    font-size: 12px;
-                                    color: Theme.text-secondary;
-                                    overflow: elide;
-                                }
+                        if root.location-text != "" : HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.tr.summary-location;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                width: 96px;
                             }
-
-                            if root.crimestat-text != "" : HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: root.tr.summary-crimestat;
-                                    font-size: 12px;
-                                    color: Theme.text-muted;
-                                    min-width: 96px;
-                                }
-                                Text {
-                                    text: root.crimestat-text;
-                                    font-size: 12px;
-                                    color: Theme.status-warn;
-                                    overflow: elide;
-                                }
+                            Text {
+                                text: root.location-text;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                horizontal-alignment: left;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
                             }
+                        }
 
-                            if root.contract-text != "" : HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: root.tr.summary-contract;
-                                    font-size: 12px;
-                                    color: Theme.text-muted;
-                                    min-width: 96px;
-                                }
-                                Text {
-                                    text: root.contract-text;
-                                    font-size: 12px;
-                                    color: Theme.text-secondary;
-                                    wrap: word-wrap;
-                                    horizontal-stretch: 1;
-                                }
+                        if root.server-text != "" : HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.tr.summary-server;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                width: 96px;
+                            }
+                            Text {
+                                text: root.server-text;
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                horizontal-alignment: left;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                        }
+
+                        if root.crimestat-text != "" : HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.tr.summary-crimestat;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                width: 96px;
+                            }
+                            Text {
+                                text: root.crimestat-text;
+                                font-size: 12px;
+                                color: Theme.status-warn;
+                                horizontal-alignment: left;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                        }
+
+                        if root.contract-text != "" : HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.tr.summary-contract;
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                width: 96px;
+                            }
+                            Text {
+                                text: root.contract-text;
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                horizontal-alignment: left;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
                             }
                         }
                     }
 
                     // Endpunkte auswählen
-                    Card {
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 8px;
+                    PopupCard {
+                        content-spacing: 6px;
 
-                            Text {
-                                text: root.tr.endpoints-title;
-                                font-size: 13px;
-                                font-weight: 600;
-                                color: Theme.text-primary;
+                        Text {
+                            text: root.tr.endpoints-title;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                        }
+
+                        if root.endpoints.length == 0 : Text {
+                            text: root.tr.endpoints-empty;
+                            font-size: 12px;
+                            color: Theme.status-warn;
+                            wrap: word-wrap;
+                        }
+
+                        if root.endpoints.length > 0 && root.endpoints.length <= 4 : VerticalLayout {
+                            spacing: 6px;
+                            for ep[idx] in root.endpoints : EndpointRow {
+                                ep: ep;
+                                clicked => { root.toggle-endpoint(idx); }
                             }
+                        }
 
-                            if root.endpoints.length == 0 : Text {
-                                text: root.tr.endpoints-empty;
-                                font-size: 12px;
-                                color: Theme.status-warn;
-                                wrap: word-wrap;
-                            }
-
-                            for ep[idx] in root.endpoints : Rectangle {
-                                background: ep.selected ? Theme.accent-bg : #1b1e23;
-                                border-radius: 6px;
-                                border-width: 1px;
-                                border-color: ep.selected ? Theme.accent : Theme.border-subtle;
-                                height: 38px;
-
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    spacing: 10px;
-                                    alignment: space-between;
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-
-                                        Text {
-                                            text: ep.selected ? "☑" : "☐";
-                                            font-size: 14px;
-                                            color: ep.selected ? Theme.accent : Theme.text-muted;
-                                            vertical-alignment: center;
-                                        }
-                                        Text {
-                                            text: ep.name;
-                                            font-size: 13px;
-                                            font-weight: ep.selected ? 600 : 400;
-                                            color: Theme.text-primary;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-                                    }
-
-                                    Text {
-                                        text: ep.kind-label;
-                                        font-size: 11px;
-                                        color: Theme.text-muted;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                TouchArea {
-                                    mouse-cursor: pointer;
+                        if root.endpoints.length > 4 : ScrollView {
+                            height: 168px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for ep[idx] in root.endpoints : EndpointRow {
+                                    ep: ep;
                                     clicked => { root.toggle-endpoint(idx); }
                                 }
                             }
@@ -327,53 +407,50 @@ export component DownedAlertWindow inherits Window {
                     }
 
                     // Gefahren-Tags & Notiz
-                    Card {
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 8px;
+                    PopupCard {
+                        content-spacing: 8px;
 
-                            Text {
-                                text: root.tr.threats-title;
-                                font-size: 13px;
-                                font-weight: 600;
-                                color: Theme.text-primary;
-                            }
+                        Text {
+                            text: root.tr.threats-title;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                        }
 
-                            HorizontalLayout {
-                                spacing: 6px;
-                                ChoicePill {
-                                    label: root.tr.threat-safe;
-                                    selected: root.tag-safe;
-                                    clicked => { root.toggle-threat(0); }
-                                }
-                                ChoicePill {
-                                    label: root.tr.threat-npc;
-                                    selected: root.tag-npc;
-                                    clicked => { root.toggle-threat(1); }
-                                }
-                                ChoicePill {
-                                    label: root.tr.threat-pvp;
-                                    selected: root.tag-pvp;
-                                    clicked => { root.toggle-threat(2); }
-                                }
-                                ChoicePill {
-                                    label: root.tr.threat-no-o2;
-                                    selected: root.tag-no-o2;
-                                    clicked => { root.toggle-threat(3); }
-                                }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ChoicePill {
+                                label: root.tr.threat-safe;
+                                selected: root.tag-safe;
+                                clicked => { root.toggle-threat(0); }
                             }
+                            ChoicePill {
+                                label: root.tr.threat-npc;
+                                selected: root.tag-npc;
+                                clicked => { root.toggle-threat(1); }
+                            }
+                            ChoicePill {
+                                label: root.tr.threat-pvp;
+                                selected: root.tag-pvp;
+                                clicked => { root.toggle-threat(2); }
+                            }
+                            ChoicePill {
+                                label: root.tr.threat-no-o2;
+                                selected: root.tag-no-o2;
+                                clicked => { root.toggle-threat(3); }
+                            }
+                        }
 
-                            Text {
-                                text: root.tr.note-label;
-                                font-size: 12px;
-                                color: Theme.text-secondary;
-                            }
+                        Text {
+                            text: root.tr.note-label;
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                        }
 
-                            LineEdit {
-                                text <=> root.note-text;
-                                placeholder-text: root.tr.note-placeholder;
-                                edited(v) => { root.note-edited(v); }
-                            }
+                        LineEdit {
+                            text <=> root.note-text;
+                            placeholder-text: root.tr.note-placeholder;
+                            edited(v) => { root.note-edited(v); }
                         }
                     }
 
@@ -394,37 +471,37 @@ export component DownedAlertWindow inherits Window {
                         }
                     }
                 }
-            }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.border-subtle;
-            }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
 
-            // Footer
-            Rectangle {
-                height: 58px;
-                background: Theme.bg-sidebar;
+                // Footer
+                Rectangle {
+                    height: 54px;
+                    background: Theme.bg-sidebar;
 
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    spacing: 10px;
-                    alignment: end;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        alignment: end;
 
-                    Button {
-                        text: root.tr.btn-dismiss;
-                        height: 34px;
-                        enabled: !root.sending;
-                        clicked => { root.dismiss-clicked(); }
-                    }
+                        Button {
+                            text: root.tr.btn-dismiss;
+                            height: 32px;
+                            enabled: !root.sending;
+                            clicked => { root.dismiss-clicked(); }
+                        }
 
-                    Button {
-                        text: root.sending ? root.tr.btn-sending : root.tr.btn-send;
-                        primary: true;
-                        height: 34px;
-                        enabled: root.can-send && !root.sending;
-                        clicked => { root.send-clicked(); }
+                        Button {
+                            text: root.sending ? root.tr.btn-sending : root.tr.btn-send;
+                            primary: true;
+                            height: 32px;
+                            enabled: root.can-send && !root.sending;
+                            clicked => { root.send-clicked(); }
+                        }
                     }
                 }
             }

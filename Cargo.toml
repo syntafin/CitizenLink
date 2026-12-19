@@ -29,6 +29,7 @@ sc-telemetry-mock = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Globalization",
+    "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Foundation",
     "Win32_UI_Shell",
