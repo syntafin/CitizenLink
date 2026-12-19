@@ -1,9 +1,3 @@
-#![allow(dead_code)]
-
-use crate::autostart;
-use crate::config::{discover_sc_base_dirs, has_any_sc_env, Config};
-use crate::i18n::Language;
-use crate::updater;
 use std::path::{Path, PathBuf};
 
 const ENV_SUBDIRS: &[&str] = &["LIVE", "PTU", "EPTU", "TECH-PREVIEW"];
@@ -31,58 +25,6 @@ fn to_wide(s: &str) -> Vec<u16> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
-}
-
-#[cfg(target_os = "windows")]
-fn ask_yes_no(title: &str, body: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO,
-    };
-
-    let title_w = to_wide(title);
-    let body_w = to_wide(body);
-    let result = unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            body_w.as_ptr(),
-            title_w.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION,
-        )
-    };
-    result == IDYES
-}
-
-#[cfg(not(target_os = "windows"))]
-fn ask_yes_no(_title: &str, _body: &str) -> bool {
-    false
-}
-
-#[cfg(target_os = "windows")]
-fn ask_yes_no_cancel(title: &str, body: &str) -> Option<bool> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDNO, IDYES, MB_ICONQUESTION, MB_YESNOCANCEL,
-    };
-
-    let title_w = to_wide(title);
-    let body_w = to_wide(body);
-    let result = unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            body_w.as_ptr(),
-            title_w.as_ptr(),
-            MB_YESNOCANCEL | MB_ICONQUESTION,
-        )
-    };
-    match result {
-        IDYES => Some(true),
-        IDNO => Some(false),
-        _ => None,
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn ask_yes_no_cancel(_title: &str, _body: &str) -> Option<bool> {
-    None
 }
 
 #[cfg(target_os = "windows")]
@@ -139,72 +81,6 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
 #[cfg(not(target_os = "windows"))]
 pub fn pick_folder(_title: &str) -> Option<PathBuf> {
     None
-}
-
-pub fn run_first_run_wizard(config: &mut Config, config_path: &Path) {
-    let tr = Language::from_config_str(&config.language).strings();
-    let discovered = discover_sc_base_dirs();
-
-    if !discovered.is_empty() {
-        let list = discovered.join("\n");
-        let msg = format!(
-            "{}{list}{}",
-            tr.wizard_step1_found_intro, tr.wizard_step1_found_question
-        );
-        match ask_yes_no_cancel(tr.wizard_step1_title, &msg) {
-            Some(true) => {
-                config.sc_base_dirs = discovered;
-            }
-            Some(false) => {
-                if let Some(picked) = pick_folder(tr.wizard_folder_picker_title) {
-                    upsert_sc_base_dir(&mut config.sc_base_dirs, &picked);
-                }
-            }
-            None => {
-                config.setup_completed = true;
-                let _ = config.save(config_path);
-                return;
-            }
-        }
-    } else {
-        let wants_pick = ask_yes_no(tr.wizard_step1_title, tr.wizard_step1_missing_body);
-        if wants_pick {
-            if let Some(picked) = pick_folder(tr.wizard_folder_picker_title) {
-                let normalized = normalize_sc_base_dir(&picked);
-                if !has_any_sc_env(&normalized) {
-                    updater::show_message(tr.wizard_dir_hint_title, tr.wizard_dir_hint_body);
-                }
-                upsert_sc_base_dir(&mut config.sc_base_dirs, &normalized);
-            }
-        }
-    }
-
-    match ask_yes_no_cancel(tr.wizard_step2_title, tr.wizard_step2_body) {
-        Some(true) => config.preferred_env.clear(),
-        Some(false) => config.preferred_env = "LIVE".to_string(),
-        None => {}
-    }
-
-    let enable_autostart = ask_yes_no(tr.wizard_step3_title, tr.wizard_step3_body);
-    if let Err(err) = autostart::set_enabled(enable_autostart) {
-        updater::show_message(tr.msg_autostart_error_title, &err);
-    }
-
-    config.require_running_process = ask_yes_no(tr.wizard_step4_title, tr.wizard_step4_body);
-
-    config.setup_completed = true;
-    match config.save(config_path) {
-        Ok(()) => updater::show_message(
-            tr.wizard_done_title,
-            &format!(
-                "{}{}{}",
-                tr.wizard_done_saved_prefix,
-                config_path.display(),
-                tr.wizard_done_hint
-            ),
-        ),
-        Err(err) => updater::show_message(tr.wizard_save_error_title, &err),
-    }
 }
 
 #[cfg(test)]

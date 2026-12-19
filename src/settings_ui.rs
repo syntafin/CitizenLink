@@ -588,6 +588,48 @@ fn build_ui_texts(lang: Language) -> UiTexts {
         btn_next: tr.onboarding_next.into(),
         btn_finish: tr.onboarding_finish.into(),
         skip_telemetry_hint: tr.onboarding_skip_telemetry.into(),
+        ob_tel_guide_title: match lang {
+            Language::De => "So aktivierst du Live-Telemetrie im Spiel",
+            Language::Fr => "Activer la télémétrie en direct dans le jeu",
+            Language::En => "How to enable Live Telemetry in-game",
+        }
+        .into(),
+        ob_tel_guide_step1: match lang {
+            Language::De => "Öffne in Star Citizen: Options → Comms, FOIP, VR & Head Tracking und scrolle ganz nach unten.",
+            Language::Fr => "Dans Star Citizen, ouvrez Options → Comms, FOIP, VR & Head Tracking et descendez tout en bas.",
+            Language::En => "In Star Citizen, open Options → Comms, FOIP, VR & Head Tracking and scroll to the bottom.",
+        }
+        .into(),
+        ob_tel_guide_step2: match lang {
+            Language::De => "Stelle «Game Telemetry» auf Yes (optional: «Game Telemetry Debug Info» für Server-FPS & Ping).",
+            Language::Fr => "Réglez «Game Telemetry» sur Yes (optionnel : «Game Telemetry Debug Info» pour les FPS serveur & le ping).",
+            Language::En => "Set «Game Telemetry» to Yes (optional: enable «Game Telemetry Debug Info» for Server FPS & Ping).",
+        }
+        .into(),
+        ob_tel_guide_step3: match lang {
+            Language::De => "Klicke auf «Game Telemetry Passphrase», um deine persönliche Passphrase zu kopieren.",
+            Language::Fr => "Cliquez sur «Game Telemetry Passphrase» pour copier votre phrase secrète.",
+            Language::En => "Click «Game Telemetry Passphrase» to copy your personal passphrase to the clipboard.",
+        }
+        .into(),
+        ob_tel_guide_step4: match lang {
+            Language::De => "Füge sie unten ein und klicke auf «Verbindung testen» (keine user.cfg erforderlich).",
+            Language::Fr => "Collez-la ci-dessous et cliquez sur «Tester la connexion» (aucun fichier user.cfg requis).",
+            Language::En => "Paste it below and click «Test Connection» (no user.cfg changes required).",
+        }
+        .into(),
+        ob_alerts_tip_title: match lang {
+            Language::De => "Tipp: Automatische Notrufe (Downed Alerts / SOS)",
+            Language::Fr => "Astuce : Alertes automatiques (SOS)",
+            Language::En => "Tip: Automatic Distress Alerts (Downed / SOS)",
+        }
+        .into(),
+        ob_alerts_tip_body: match lang {
+            Language::De => "Mit aktiver Live-Telemetrie kannst du unter Einstellungen → Notrufe (SOS) ein Popup bei Bewusstlosigkeit einrichten – inkl. Discord-Webhooks, Custom HTTP API oder Medrunners.",
+            Language::Fr => "Avec la télémétrie active, configurez dans Paramètres → Alertes (SOS) une fenêtre d'urgence en cas d'inconscience (webhooks Discord, API HTTP ou Medrunners).",
+            Language::En => "With Live Telemetry enabled, you can configure an incapacitated distress popup in Settings → Alerts (SOS) for Discord Webhooks, Custom HTTP APIs, or Medrunners.",
+        }
+        .into(),
         alerts_title: match lang {
             Language::De => "Automatische Notrufe (Downed Alerts)",
             Language::Fr => "Alertes automatiques (Inconscient)",
@@ -1172,6 +1214,18 @@ fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCa
 
     win.set_tr(build_ui_texts(lang));
     win.set_error_message(st.error_msg.as_deref().unwrap_or("").into());
+    win.set_language_options(to_string_model([
+        tr.settings_lang_auto,
+        "Deutsch",
+        "English",
+        "Français",
+    ]));
+    win.set_language_index(match st.config.language.trim().to_ascii_lowercase().as_str() {
+        "de" => 1,
+        "en" => 2,
+        "fr" => 3,
+        _ => 0,
+    });
     win.set_sc_dirs(to_string_model(st.config.sc_base_dirs.iter().map(String::as_str)));
 
     if win.get_passphrase_text().as_str() != st.passphrase_input {
@@ -1679,6 +1733,15 @@ pub fn run_onboarding_window() -> bool {
         }};
     }
 
+    bind_ob!(on_select_language, |st, _w, idx| {
+        st.config.language = match idx {
+            1 => "de",
+            2 => "en",
+            3 => "fr",
+            _ => "auto",
+        }
+        .to_string();
+    });
     bind_ob!(on_add_sc_dir, |st, _w| {
         let tr = st.active_language().strings();
         if let Some(picked) = wizard::pick_folder(tr.wizard_folder_picker_title) {

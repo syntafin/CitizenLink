@@ -1216,7 +1216,9 @@ export component OnboardingWindow inherits Window {
     in-out property <int> step: 0;
     in property <string> error-message;
 
-    // Step 1: SC dirs
+    // Step 1: Language & SC dirs
+    in property <[string]> language-options;
+    in-out property <int> language-index;
     in property <[string]> sc-dirs;
 
     // Step 2: Telemetry
@@ -1246,6 +1248,7 @@ export component OnboardingWindow inherits Window {
     in-out property <bool> autostart-enabled;
     in-out property <bool> require-running-process;
 
+    callback select-language(int);
     callback add-sc-dir();
     callback remove-sc-dir(int);
     callback passphrase-edited(string);
@@ -1312,15 +1315,81 @@ export component OnboardingWindow inherits Window {
                 spacing: 16px;
                 alignment: start;
 
-                if root.step == 0 : ScDirsSection {
-                    tr: root.tr;
-                    sc-dirs: root.sc-dirs;
-                    add-dir => { root.add-sc-dir(); }
-                    remove-dir(idx) => { root.remove-sc-dir(idx); }
+                if root.step == 0 : VerticalLayout {
+                    spacing: 16px;
+
+                    Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 16px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text { text: root.tr.lang-label; font-size: 13px; font-weight: 600; color: Theme.text-primary; }
+                                MutedText { text: root.tr.lang-desc; }
+                            }
+
+                            ComboBox {
+                                width: 210px;
+                                model: root.language-options;
+                                current-index <=> root.language-index;
+                                selected(_) => { root.select-language(self.current-index); }
+                            }
+                        }
+                    }
+
+                    ScDirsSection {
+                        tr: root.tr;
+                        sc-dirs: root.sc-dirs;
+                        add-dir => { root.add-sc-dir(); }
+                        remove-dir(idx) => { root.remove-sc-dir(idx); }
+                    }
                 }
 
                 if root.step == 1 : VerticalLayout {
                     spacing: 12px;
+
+                    Card {
+                        SectionTitle { text: root.tr.ob-tel-guide-title; }
+
+                        for step-row in [
+                            { num: "1", text: root.tr.ob-tel-guide-step1 },
+                            { num: "2", text: root.tr.ob-tel-guide-step2 },
+                            { num: "3", text: root.tr.ob-tel-guide-step3 },
+                            { num: "4", text: root.tr.ob-tel-guide-step4 },
+                        ] : HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 11px;
+                                background: Theme.accent-bg;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+
+                                Text {
+                                    text: step-row.num;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.accent;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: step-row.text;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
 
                     PassphraseSection {
                         tr: root.tr;
@@ -1390,6 +1459,11 @@ export component OnboardingWindow inherits Window {
                             checked <=> root.require-running-process;
                             toggled(v) => { root.toggle-require-process(v); }
                         }
+                    }
+
+                    Card {
+                        SectionTitle { text: root.tr.ob-alerts-tip-title; }
+                        MutedText { text: root.tr.ob-alerts-tip-body; }
                     }
                 }
             }
