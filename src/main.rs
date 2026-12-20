@@ -302,6 +302,7 @@ impl TrayApp {
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip("CitizenLink")
             .with_icon(load_tray_icon())
             .build()

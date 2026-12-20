@@ -147,7 +147,9 @@ export component MainWindow inherits Window {
                 }
 
                 Button {
-                    text: "⚙  " + root.tr.btn-open-settings;
+                    text: root.tr.btn-open-settings;
+                    icon: @image-url("../images/settings.svg");
+                    colorize-icon: true;
                     height: 34px;
                     clicked => { root.open-settings(-1); }
                 }
@@ -420,7 +422,9 @@ export component MainWindow inherits Window {
                                     clicked => { root.clear-blueprints(); }
                                 }
                                 Button {
-                                    text: "⚙ " + root.tr.btn-configure-bp-api;
+                                    text: root.tr.btn-configure-bp-api;
+                                    icon: @image-url("../images/settings.svg");
+                                    colorize-icon: true;
                                     height: 30px;
                                     clicked => { root.open-settings(5); }
                                 }
