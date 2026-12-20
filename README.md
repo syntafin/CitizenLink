@@ -4,8 +4,9 @@
   <h1>CitizenLink</h1>
 
   <p>
-    A lightweight Windows system tray application written in Rust that reads Star Citizen's
-    <code>Game.log</code> and official local telemetry to update your Discord Rich Presence in real time.
+    <strong>Your lightweight Star Citizen companion app for Windows.</strong><br />
+    Share what you're doing in the verse on Discord, monitor live ship &amp; pilot widgets on a second screen,
+    send one-click SOS rescue calls when downed, and keep track of every blueprint you receive.
   </p>
 
   <p>
@@ -23,8 +24,9 @@
   </p>
 
   <p>
-    <a href="#installation">Installation</a> &middot;
+    <a href="#what-is-citizenlink">What is CitizenLink?</a> &middot;
     <a href="#features">Features</a> &middot;
+    <a href="#getting-started">Getting Started</a> &middot;
     <a href="#live-telemetry-setup">Live Telemetry</a> &middot;
     <a href="#downed-alerts-sos">Downed Alerts (SOS)</a> &middot;
     <a href="#configuration">Configuration</a> &middot;
@@ -34,84 +36,117 @@
 
 ---
 
-## Overview
+## What is CitizenLink?
 
-CitizenLink runs quietly in your Windows system tray and keeps your Discord status synced with what you are doing in the verse. It works out of the box by tailing `Game.log`, and can optionally connect to CIG's official local `GameTelemetryService` (`127.0.0.1:2942`) for live flight, contract, combat, and medical data. Whenever telemetry is turned off or unavailable, the app automatically falls back to `Game.log`.
+**CitizenLink** is a small helper app that runs quietly in the background while you play Star Citizen (next to your Windows clock in the taskbar). You do not need any technical knowledge or manual file editing to use it — a built-in setup wizard gets everything ready in under a minute.
 
-### Data Sources at a Glance
+Here is what it does for you:
 
-| Capability | `Game.log` (Default) | Official CIG Live Telemetry |
-| :--- | :---: | :---: |
-| Game mode (Startup, Main Menu, Loading, PU, Arena Commander) | Yes | Yes |
-| Player name, system, region, shard, and environment (`LIVE` / `PTU` / `EPTU` / `TECH-PREVIEW`) | Yes | Yes |
-| Current ship and manufacturer icon (16 ship manufacturers included) | Yes | Yes |
-| Location, jurisdiction, armistice, hangar, and Quantum Travel status | Yes | Yes (full hierarchy + QT destination & ETA) |
-| Operator Mode (Mining, Salvage, Scanning, Turret, Refuel) & Flight Mode | No | Yes |
-| Crew role, tracked contract & objective progress, CrimeStat | No | Yes |
-| Vitals, environment, combat status, optional aUEC balance & server FPS/ping | No | Yes |
-| Automatic Downed Alerts (SOS) on `Incapacitated` | No | Yes |
-| Blueprint Receive Detection & Optional External API | Yes | Enriches location / shard |
+- **Automatic Discord status:** Your friends on Discord immediately see where you are (Stanton, Pyro, planet, moon), what ship you are flying (with manufacturer icon), and what you are doing (mining, combat, quantum jump, EVA, etc.).
+- **Second-screen Live Dashboard:** Open the clean main window to see real-time telemetry widgets for your health, ship shields &amp; fuel, missile warnings, quantum ETA, active mission, server FPS, and session earnings.
+- **One-click Rescue Calls (SOS):** If you get incapacitated in-game, a popup appears automatically with your location and server already filled in so you can alert your Org or a rescue group right away.
+- **Automatic Blueprint Log:** Every blueprint drop you receive in Star Citizen is automatically recorded in a clean list so you never lose track of what you found.
+- **Clean &amp; Uncluttered:** The tray icon menu stays minimal (**Show / Hide**, **Settings**, **Check for Updates**, **Quit**), and all configuration lives in a **separate Settings window** so the main app stays tidy.
+- **Safe &amp; Private:** CitizenLink only reads local information Star Citizen already provides on your PC. It never modifies game files, does not inject into the game, and never sends data anywhere unless you explicitly enable Discord webhooks or external APIs.
+
+---
 
 ## Features
 
-### Customizable Discord Presence & Fluent UI
-Built with [Slint](https://slint.dev) (`fluent-dark`), the settings window lets you pick from four built-in layout presets (*Standard*, *Compact*, *Detailed Pilot*, *Streamer / Privacy*) or compose your own Line 1 (`details`) and Line 2 (`state`) from modular data blocks. You can choose separators, icons, hover texts, and timer modes, preview changes on an interactive Discord card (using either sample scenarios or live in-game data), and switch the UI and Discord output between German (`de`), English (`en`), and French (`fr`).
+### Live Dashboard &amp; 8 Customizable Widgets
+Open CitizenLink from the system tray (left-click or **Show**) to get a clean companion window built for a second monitor. Choose which widgets appear — and in what order — under **Settings → Dashboard &amp; Widgets**:
+
+| Widget | What it shows at a glance |
+| :--- | :--- |
+| **Vitals** | Health, oxygen, hunger, thirst bars, heart rate (BPM), body temperature, intoxication warning, and breathable air alerts. |
+| **Ship Info** | Ship name &amp; manufacturer, Master Mode (`NAV` / `SCM` / `STEALTH`), hull &amp; shield integrity (including 2- and 4-quadrant shield faces), H₂ / Quantum / Boost fuel, speed, altitude, G-force, and system indicators (Gear, VTOL, Doors, Coupled/Decoupled, Cruise). |
+| **Combat Info** | Highlighted warning banners for incoming missiles, gunfire hits, and proximity alerts, remaining countermeasures (Decoys &amp; Noise), active weapon preset &amp; weapon readiness, subsystem warning lamps, CrimeStat, and Armistice status. |
+| **Quantum &amp; Navigation** | Quantum drive state, destination, spool &amp; calibration progress, live ETA countdown, remaining distance, and full location hierarchy &amp; jurisdiction. |
+| **Active Contract** | Tracked mission title, contract giver, current objective, completion progress bar, and expiry countdown. |
+| **Server &amp; Performance** | Client FPS, frame time, Server FPS, server hitches, ping, packet loss, VRAM usage, and shard name — instantly see whether a lag spike is your PC or the server. |
+| **Environment &amp; Planet** | External temperature, breathable atmosphere / helmet check, radiation rate, local gravity (G), atmospheric pressure, and compass heading. |
+| **Session &amp; Economy** | Current aUEC balance, optional **Session Delta** (net profit or loss since starting your session), CrimeStat, and your 3 most recently received blueprints. |
+
+### Customizable Discord Rich Presence
+Pick one of four ready-to-use presets (*Standard*, *Compact*, *Detailed Pilot*, or *Streamer / Privacy*) or build your own two-line Discord status from modular blocks in **Settings → Display &amp; Layout**. A live interactive Discord preview card shows your changes immediately, and you can switch the app and Discord text between **German**, **English**, and **French**.
 
 ### Automatic Downed Alerts (SOS)
-When live telemetry reports that your character is `Incapacitated`, the app opens an always-on-top distress popup pre-filled with your location hierarchy, shard, CrimeStat, environment, and active contract. From there you can dispatch a rescue request to:
-- **Discord Webhooks** with structured embeds
-- **Custom HTTP / Org APIs** using the documented JSON schema in [docs/ALERT_API.md](docs/ALERT_API.md)
-- **Web Portals** (such as Medrunners), copying a formatted summary to your clipboard and opening the portal
+When live telemetry detects that your character is **Incapacitated**, CitizenLink pops up a compact always-on-top window pre-filled with your location, server/shard, CrimeStat, environment hazards, and active contract. With one click you can notify:
+- **Discord Webhooks** (formatted rescue embed)
+- **Custom HTTP / Org APIs** (documented in [docs/ALERT_API.md](docs/ALERT_API.md))
+- **Web Portals** (such as Medrunners — copies a ready-to-paste summary and opens the portal)
 
-Active alerts can auto-resolve when you are revived or respawn.
+Active alerts can also auto-resolve once you are revived or respawn.
 
-### Blueprint Detection & Optional External API
-CitizenLink detects newly received blueprints from `Game.log`, keeps a persistent local history in `%APPDATA%\CitizenLink\blueprints.json` (accessible via the **Blueprints** tab in Settings or directly from the tray menu), and can optionally forward live drops to **Discord Webhooks** or **Custom HTTP APIs** (opt-in, DPAPI-encrypted credentials). See [docs/BLUEPRINT_API.md](docs/BLUEPRINT_API.md) for JSON payload examples and field documentation.
+### Blueprint Tracker &amp; Optional API Forwarding
+CitizenLink automatically detects blueprint drops from Star Citizen and keeps a local history in the **Blueprints** tab of the main app. If you want to share drops with your Org or an external tracker, you can optionally configure **Discord Webhooks** or **Custom HTTP APIs** under **Settings → Blueprints** (opt-in; see [docs/BLUEPRINT_API.md](docs/BLUEPRINT_API.md)).
 
-### System Tray, Multi-Environment & Auto-Updater
-- Automatically detects `LIVE`, `PTU`, `EPTU`, and `TECH-PREVIEW` folders across configured base directories, or locks to one environment via `preferred_env`.
-- Clears Discord Rich Presence automatically when `StarCitizen.exe` is not running (toggleable via `require_running_process`).
-- Scans drives during the First-Run Onboarding wizard, lets you pick folders via the native Windows dialog, guides you through telemetry setup, and manages Windows autostart (`HKCU\...\Run`).
-- Checks GitHub Releases 5 seconds after startup and every 6 hours after that, updating the binary in place when a new release is available.
+### Works Out of the Box + Optional Official Live Telemetry
+CitizenLink works immediately by reading Star Citizen's `Game.log`, and automatically upgrades to richer real-time data as soon as you enable CIG's official local telemetry stream. If telemetry is turned off or unavailable, it seamlessly falls back to `Game.log`.
 
-### Local Privacy & Security
-All granular privacy toggles (location, region/shard, CrimeStat, contracts, vitals, aUEC balance, debug performance) are configurable in the Settings UI. Sensitive credentials, including your Star Citizen Telemetry Passphrase and Downed Alert webhook URLs or authorization headers, are encrypted locally using Windows DPAPI and are never written in plain text to `config.toml`.
+| Capability | Basic Mode (`Game.log`) | With Official Live Telemetry |
+| :--- | :---: | :---: |
+| Game mode (Main Menu, Loading, PU, Arena Commander) | Yes | Yes |
+| Player name, system, region, shard &amp; environment (`LIVE` / `PTU` / `EPTU` / `TECH-PREVIEW`) | Yes | Yes |
+| Current ship &amp; manufacturer icon (16 ship manufacturers included) | Yes | Yes |
+| Location, jurisdiction, armistice, hangar &amp; Quantum Travel | Yes | Yes (full hierarchy + QT destination &amp; ETA) |
+| Live Dashboard Widgets (Vitals, Ship, Combat, Quantum, Contract, Perf, Env) | Basic | Full real-time data |
+| Operator Mode (Mining, Salvage, Scanning, Turret, Refuel) &amp; Crew Role | No | Yes |
+| Automatic Downed Alerts (SOS) on `Incapacitated` | No | Yes |
+| Blueprint Detection &amp; Optional External API | Yes | Enriches location &amp; shard |
 
-## Installation
+### Privacy, Security &amp; Automatic Updates
+- **Granular privacy controls:** Decide exactly what appears on Discord (for example, hide your shard, location, CrimeStat, or aUEC balance when streaming).
+- **Encrypted local secrets:** Your telemetry passphrase and any webhook URLs or API keys are encrypted locally via Windows DPAPI and never stored in plain text in `config.toml`.
+- **Clean background operation:** Automatically detects `LIVE`, `PTU`, `EPTU`, and `TECH-PREVIEW`, clears your Discord status when Star Citizen closes, supports Windows autostart, and checks for updates automatically (or manually via the tray menu).
+
+---
+
+## Getting Started
 
 Download the latest release from [GitHub Releases](https://github.com/syntafin/CitizenLink/releases):
 
-| Package | Description |
+| Download | Best for |
 | :--- | :--- |
-| **`CitizenLink-Setup.exe`** | Multi-language Windows installer (EN / DE / FR). Installs to `%LOCALAPPDATA%\Programs\CitizenLink` with an optional Windows autostart entry. |
-| **`citizenlink.exe`** | Standalone portable executable. Place a `config.toml` next to it if you want custom settings. |
+| **`CitizenLink-Setup.exe`** *(Recommended)* | Easy Windows installer (EN / DE / FR) with optional autostart and Start Menu shortcut. |
+| **`citizenlink.exe`** | Portable version — run it from any folder without installing. |
 
-On first launch, the onboarding wizard scans your drives for Star Citizen installations, helps you enable live telemetry if desired, and lets you select your starting presence layout.
+1. Launch **CitizenLink**.
+2. On first start, the **Setup Wizard** automatically finds your Star Citizen folder, lets you pick your language and Discord layout preset, and optionally walks you through enabling live telemetry.
+3. Click the **CitizenLink icon** in your Windows system tray (near the clock) to show or hide the main dashboard, or right-click for **Show / Hide**, **Settings**, **Check for Updates**, and **Quit**.
+
+---
 
 ## Live Telemetry Setup
 
-Enabling CIG's local gRPC telemetry stream is optional and takes about a minute:
+Enabling Star Citizen's built-in local telemetry unlocks all live widgets, real-time ship/combat data, and automatic SOS popups. It takes about a minute:
 
-1. In Star Citizen, open **Options > Comms, FOIP, VR & Head Tracking** and scroll to the bottom.
-2. Set **Game Telemetry** to **Yes** (alternatively, add `server.game.telemetry.enabled = 1` to `user.cfg`, or click **Configure Automatically** in the Settings UI).
-3. Click **Game Telemetry Passphrase** to copy your passphrase.
-4. Open **CitizenLink > Settings > Telemetry & Flight**, paste the passphrase, and click **Test Connection**.
+1. In Star Citizen, open **Options → Comms, FOIP, VR &amp; Head Tracking** and scroll to the bottom.
+2. Set **Game Telemetry** to **Yes** (or let CitizenLink enable it for you via **Settings → Telemetry &amp; Flight → Configure Automatically**).
+3. Click **Game Telemetry Passphrase** in Star Citizen to copy your passphrase.
+4. Open **CitizenLink → Settings → Telemetry &amp; Flight**, paste the passphrase, and click **Test Connection**.
 
 > [!NOTE]
-> The telemetry stream only listens locally on `127.0.0.1:2942`. Your passphrase is stored encrypted via Windows DPAPI and is never written to `config.toml`.
+> Star Citizen's telemetry stream only listens locally on your own computer (`127.0.0.1:2942`). Your passphrase is stored encrypted with Windows DPAPI and never written to `config.toml`.
+
+---
 
 ## Downed Alerts (SOS)
 
-Open **CitizenLink > Settings > Alerts (SOS)** to enable the distress popup and add one or more endpoints (Discord Webhook, Custom HTTP API, or Web Portal).
+Open **CitizenLink → Settings → Alerts (SOS)** to turn on the distress popup and add one or more destinations (Discord Webhook, Custom HTTP API, or Web Portal).
 
 > [!TIP]
 > For reliable always-on-top popup visibility while playing, run Star Citizen in **Borderless Windowed** mode.
 
 Developers integrating an Org bot or dispatch dashboard can find the `downed_alert` and `downed_resolved` JSON payload reference in [docs/ALERT_API.md](docs/ALERT_API.md).
 
+---
+
 ## Configuration
 
-Settings are loaded from `config.toml` next to the executable (falling back to `%APPDATA%\CitizenLink\config.toml` if the executable directory is not writable, or the current working directory). The `[layout]` and `[downed_alerts]` sections are managed automatically when you save changes in the Settings UI.
+All settings can be changed comfortably in the **Settings** window (no manual file editing required). Advanced users can also open `config.toml` directly via **Settings → General → Open config.toml**.
+
+Settings are stored in `config.toml` next to the executable (or in `%APPDATA%\CitizenLink\config.toml` when installed).
 
 <details>
 <summary>View default <code>config.toml</code></summary>
@@ -161,6 +196,10 @@ show_environment = false
 show_vitals_warning = false
 show_balance_auec = false
 show_debug_perf = false
+
+[widgets]
+enabled = ["vitals", "ship", "combat", "quantum", "contract", "performance", "environment", "session"]
+show_session_auec_delta = true
 ```
 
 </details>
@@ -169,12 +208,17 @@ show_debug_perf = false
 
 | Flag | Description |
 | :--- | :--- |
-| `--settings` | Opens the Settings window directly. |
+| `--app` / `--dashboard` | Opens the Main App window on the Dashboard tab. |
+| `--blueprints` | Opens the Main App window directly on the Blueprints tab. |
+| `--settings` | Opens the separate Settings window. |
+| `--settings-tab <N>` | Opens the Settings window on a specific tab index. |
 | `--onboarding` / `--setup` | Launches the First-Run Onboarding wizard. |
 | `--dry-run` | Parses `Game.log` and prints presence state without connecting to Discord. |
 | `--test-downed-alert` | Opens the Downed Alert (SOS) popup with sample data. |
 | `--install-autostart` | Registers the executable in Windows autostart (`HKCU\...\Run`). |
 | `--uninstall-autostart` | Removes the Windows autostart registry entry. |
+
+---
 
 ## Development
 
@@ -205,25 +249,28 @@ cargo test --locked
 
 | Path | Purpose |
 | :--- | :--- |
-| `src/main.rs` | Entry point, Windows tray icon, event loop, and worker thread |
-| `src/config.rs` | `config.toml` loading, saving, and defaults |
-| `src/layout.rs` | Modular presence layout presets, blocks, icons, and timer configuration |
+| `src/main.rs` | Entry point, minimal Windows tray icon, event loop, and background worker thread |
+| `src/main_ui.rs` | Separate Main App window (Dashboard, 8 live telemetry widgets, Blueprints feed) |
+| `src/settings_ui.rs` | Separate Settings &amp; Onboarding window (`Slint` `fluent-dark`) |
+| `src/config.rs` | `config.toml` loading, saving, widget config, and defaults |
+| `src/layout.rs` | Modular Discord presence layout presets, blocks, icons, and timer configuration |
 | `src/log_watcher.rs` | `Game.log` discovery, tailing, and `StarCitizen.exe` process check |
 | `src/parser.rs` | Regex-based parsing of `Game.log` lines into state updates |
 | `src/state.rs` | Presence state machine and Discord Rich Presence formatting |
 | `src/discord.rs` | Discord IPC client wrapper |
 | `src/i18n.rs` | Multi-language strings (`de`, `en`, `fr`) and Windows locale detection |
-| `src/settings_ui.rs` | `Slint` (`fluent-dark`) settings & onboarding window with live preview |
 | `src/alerts.rs` | Downed alert trigger, Discord Webhook / Custom HTTP / Web Portal dispatch, and auto-resolve |
+| `src/blueprints.rs` | Blueprint log parser, local history store, and optional webhook/API dispatcher |
 | `src/downed_ui.rs` | Always-on-top `Slint` popup window for confirming and sending distress alerts |
 | `src/telemetry.rs` | Local HTTP/2 gRPC + Protobuf client for Star Citizen telemetry |
 | `src/telemetry_setup.rs` | Inspects and configures `user.cfg` for Star Citizen telemetry |
-| `src/secret_store.rs` | Windows DPAPI encrypted local storage for telemetry passphrase and alert secrets |
+| `src/secret_store.rs` | Windows DPAPI encrypted local storage for telemetry passphrase, alert, and blueprint secrets |
 | `src/autostart.rs` | Windows registry (`HKCU\...\Run`) autostart management |
 | `src/updater.rs` | GitHub Releases self-updater |
 | `src/wizard.rs` | Native Windows folder picker dialog and legacy setup helpers |
-| `ui/` | `Slint` UI definitions (`app.slint`, `common.slint`, `downed_alert.slint`) |
-| `docs/ALERT_API.md` | JSON webhook payload documentation for Custom HTTP / Org API endpoints |
+| `ui/` | `Slint` UI definitions (`main_window.slint`, `widgets.slint`, `app.slint`, `common.slint`, `downed_alert.slint`) |
+| `docs/ALERT_API.md` | JSON webhook payload documentation for Downed Alert HTTP / Org API endpoints |
+| `docs/BLUEPRINT_API.md` | JSON webhook payload documentation for Blueprint HTTP / Org API endpoints |
 | `images/` | App icon, tray icon, and 16 ship manufacturer assets |
 | `installer.iss` | Multi-language Inno Setup script (EN / DE / FR) for `CitizenLink-Setup.exe` |
 | `.github/workflows/release.yml` | CI workflow triggered on published GitHub releases |
@@ -256,7 +303,7 @@ The installer is output to `dist\CitizenLink-Setup.exe`.
 
 Publishing a GitHub release triggers `.github/workflows/release.yml`, which runs `cargo test --locked`, builds the release binary and Inno Setup installer, generates release notes from commit subjects since the previous tag, and attaches the executables and `config.toml` to the release.
 
-## Commits & Pull Requests
+## Commits &amp; Pull Requests
 
 ### Commits
 
@@ -271,6 +318,6 @@ Publishing a GitHub release triggers `.github/workflows/release.yml`, which runs
 3. Keep the PR scoped to the task and describe what changed, why, and how it was tested.
 4. Target `main` and ensure there are no unresolved merge conflicts.
 
-## License & Notices
+## License &amp; Notices
 
 This project is licensed under the **GNU General Public License v3.0 (GPLv3)** (see [LICENSE](LICENSE)) and uses [Slint](https://slint.dev) for its native Fluent UI. It integrates the official [Star Citizen SDK](https://github.com/cig-oss/starcitizen-sdk), which is licensed under the Star Citizen Developer Terms and Licence for free, non-commercial Star Citizen projects. This is an **unofficial and independent** community project. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.

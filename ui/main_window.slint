@@ -1,0 +1,496 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import {
+    Theme,
+    BlueprintHistoryItem,
+    UiTexts,
+    Card,
+    SectionTitle,
+    MutedText,
+    NavItem,
+    WidgetRowPair,
+    VitalsWidgetData,
+    ShipWidgetData,
+    CombatWidgetData,
+    QuantumWidgetData,
+    ContractWidgetData,
+    PerfWidgetData,
+    EnvWidgetData,
+    SessionWidgetData,
+    WidgetTexts,
+} from "common.slint";
+import { WidgetSlot } from "widgets.slint";
+
+export component MainWindow inherits Window {
+    title: "CitizenLink";
+    icon: @image-url("../images/app_icon.png");
+    background: Theme.bg-window;
+    preferred-width: 980px;
+    preferred-height: 700px;
+    min-width: 760px;
+    min-height: 540px;
+
+    in property <UiTexts> tr;
+    in property <WidgetTexts> wt;
+    in-out property <int> active-tab: 0; // 0 = Dashboard, 1 = Blueprints
+
+    // Status & Discord Preview
+    in property <string> dash-pilot-headline;
+    in property <bool> dash-presence-active: true;
+    in property <string> telemetry-status-text;
+    in property <int> telemetry-status-level;
+    in property <bool> show-live-data;
+    in property <string> preview-details;
+    in property <string> preview-state;
+    in property <string> preview-timer;
+    in property <image> preview-large-icon;
+    in property <bool> preview-has-small-icon;
+    in property <image> preview-small-icon;
+
+    // Widgets
+    in property <[WidgetRowPair]> widget-rows;
+    in property <VitalsWidgetData> vitals-data;
+    in property <ShipWidgetData> ship-data;
+    in property <CombatWidgetData> combat-data;
+    in property <QuantumWidgetData> quantum-data;
+    in property <ContractWidgetData> contract-data;
+    in property <PerfWidgetData> perf-data;
+    in property <EnvWidgetData> env-data;
+    in property <SessionWidgetData> session-data;
+
+    // Blueprints feed
+    in property <[BlueprintHistoryItem]> bp-history;
+    in property <string> bp-count-label;
+
+    callback toggle-presence-paused();
+    callback open-settings(int); // -1 = default tab, 5 = blueprints API, 6 = widgets
+    callback refresh-blueprints();
+    callback clear-blueprints();
+
+    HorizontalLayout {
+        // Left Sidebar
+        Rectangle {
+            width: 210px;
+            background: Theme.bg-sidebar;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 4px;
+                alignment: start;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Image {
+                        source: @image-url("../images/app_icon.svg");
+                        width: 28px;
+                        height: 28px;
+                        image-fit: contain;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: "CitizenLink";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                        }
+                    }
+                }
+
+                NavItem {
+                    label: root.tr.nav-dashboard;
+                    active: root.active-tab == 0;
+                    clicked => { root.active-tab = 0; }
+                }
+
+                NavItem {
+                    label: root.tr.nav-blueprints;
+                    active: root.active-tab == 1;
+                    clicked => { root.active-tab = 1; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Rectangle { height: 1px; background: Theme.border-subtle; }
+                Rectangle { height: 6px; }
+
+                // Compact Telemetry Status in sidebar footer
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        y: (parent.height - self.height) / 2;
+                        background: root.telemetry-status-level == 1 ? Theme.status-ok
+                            : (root.telemetry-status-level == 2 ? Theme.status-warn
+                            : (root.telemetry-status-level == 3 ? Theme.status-err : Theme.text-muted));
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.telemetry-status-text;
+                        font-size: 11px;
+                        color: Theme.text-secondary;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Button {
+                    text: "⚙  " + root.tr.btn-open-settings;
+                    height: 34px;
+                    clicked => { root.open-settings(-1); }
+                }
+            }
+        }
+
+        // Divider
+        Rectangle {
+            width: 1px;
+            background: Theme.border-subtle;
+        }
+
+        // Content Area
+        ScrollView {
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 16px;
+                alignment: start;
+
+                // TAB 0: Dashboard
+                if root.active-tab == 0 : VerticalLayout {
+                    spacing: 16px;
+
+                    // Live Status + Discord Preview Header Card
+                    Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 6px;
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: start;
+
+                                    SectionTitle { text: root.dash-pilot-headline; }
+
+                                    Rectangle {
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: root.dash-presence-active ? #1a3326 : #33291a;
+                                        border-width: 1px;
+                                        border-color: root.dash-presence-active ? Theme.status-ok : Theme.status-warn;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 6px;
+                                            alignment: center;
+
+                                            Rectangle {
+                                                width: 7px;
+                                                height: 7px;
+                                                border-radius: 4px;
+                                                y: (parent.height - self.height) / 2;
+                                                background: root.dash-presence-active ? Theme.status-ok : Theme.status-warn;
+                                            }
+                                            Text {
+                                                text: root.dash-presence-active ? root.tr.dash-rpc-active : root.tr.dash-rpc-paused;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: root.dash-presence-active ? Theme.status-ok : Theme.status-warn;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Compact Discord Rich Presence bar
+                                Rectangle {
+                                    background: Theme.bg-discord;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding: 10px;
+                                        spacing: 12px;
+                                        alignment: start;
+
+                                        Rectangle {
+                                            width: 48px;
+                                            height: 48px;
+                                            border-radius: 8px;
+                                            background: Theme.bg-discord-surface;
+
+                                            Image {
+                                                source: root.preview-large-icon;
+                                                width: 44px;
+                                                height: 44px;
+                                                x: 2px;
+                                                y: 2px;
+                                                image-fit: contain;
+                                            }
+
+                                            if root.preview-has-small-icon : Rectangle {
+                                                width: 20px;
+                                                height: 20px;
+                                                x: 32px;
+                                                y: 32px;
+                                                border-radius: 10px;
+                                                background: Theme.bg-discord;
+
+                                                Image {
+                                                    source: root.preview-small-icon;
+                                                    width: 16px;
+                                                    height: 16px;
+                                                    x: 2px;
+                                                    y: 2px;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Text {
+                                                    text: root.tr.preview-playing;
+                                                    font-size: 12px;
+                                                    font-weight: 700;
+                                                    color: Theme.text-primary;
+                                                }
+                                                Text {
+                                                    text: root.show-live-data ? root.tr.preview-live-badge : root.tr.preview-example-badge;
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    color: root.show-live-data ? Theme.status-ok : Theme.text-muted;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.preview-details;
+                                                font-size: 12px;
+                                                color: Theme.text-secondary;
+                                                overflow: elide;
+                                            }
+                                            if root.preview-state != "" : Text {
+                                                text: root.preview-state;
+                                                font-size: 12px;
+                                                color: Theme.text-secondary;
+                                                overflow: elide;
+                                            }
+                                            if root.preview-timer != "" : Text {
+                                                text: root.preview-timer;
+                                                font-size: 11px;
+                                                color: Theme.text-muted;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                Button {
+                                    text: root.dash-presence-active ? root.tr.dash-btn-pause : root.tr.dash-btn-resume;
+                                    height: 32px;
+                                    clicked => { root.toggle-presence-paused(); }
+                                }
+                                Button {
+                                    text: root.tr.nav-widgets;
+                                    height: 30px;
+                                    clicked => { root.open-settings(6); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Widgets Section
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: root.tr.dash-widgets-heading;
+                            font-size: 12px;
+                            font-weight: 700;
+                            letter-spacing: 0.6px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.widget-rows.length == 0 : Card {
+                        MutedText { text: root.tr.dash-widgets-empty; }
+                    }
+
+                    for row in root.widget-rows : HorizontalLayout {
+                        spacing: 14px;
+
+                        WidgetSlot {
+                            horizontal-stretch: 1;
+                            widget-id: row.left-id;
+                            wt: root.wt;
+                            vitals: root.vitals-data;
+                            ship: root.ship-data;
+                            combat: root.combat-data;
+                            quantum: root.quantum-data;
+                            contract: root.contract-data;
+                            perf: root.perf-data;
+                            env: root.env-data;
+                            session: root.session-data;
+                        }
+
+                        if row.right-id >= 0 : WidgetSlot {
+                            horizontal-stretch: 1;
+                            widget-id: row.right-id;
+                            wt: root.wt;
+                            vitals: root.vitals-data;
+                            ship: root.ship-data;
+                            combat: root.combat-data;
+                            quantum: root.quantum-data;
+                            contract: root.contract-data;
+                            perf: root.perf-data;
+                            env: root.env-data;
+                            session: root.session-data;
+                        }
+                    }
+                }
+
+                // TAB 1: Blueprints (Reine Historie / Feed)
+                if root.active-tab == 1 : VerticalLayout {
+                    spacing: 16px;
+
+                    Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    SectionTitle { text: root.tr.bp-history-title; }
+                                    if root.bp-count-label != "" : Text {
+                                        text: root.bp-count-label;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                MutedText { text: root.tr.bp-desc; }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                Button {
+                                    text: root.tr.bp-btn-refresh;
+                                    height: 30px;
+                                    clicked => { root.refresh-blueprints(); }
+                                }
+                                Button {
+                                    text: root.tr.bp-btn-clear;
+                                    height: 30px;
+                                    enabled: root.bp-history.length > 0;
+                                    clicked => { root.clear-blueprints(); }
+                                }
+                                Button {
+                                    text: "⚙ " + root.tr.btn-configure-bp-api;
+                                    height: 30px;
+                                    clicked => { root.open-settings(5); }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                        if root.bp-history.length == 0 : MutedText {
+                            text: root.tr.bp-history-empty;
+                        }
+
+                        for item in root.bp-history : Rectangle {
+                            background: #1b1e23;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 3px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 8px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: item.name;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
+                                        overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: end;
+
+                                        if item.api-sent : Text {
+                                            text: root.tr.bp-sent-badge;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: Theme.status-ok;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: item.timestamp;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if item.meta != "" : Text {
+                                    text: item.meta;
+                                    font-size: 11px;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

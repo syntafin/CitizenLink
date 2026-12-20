@@ -3,9 +3,11 @@ use sc_telemetry_client::{
     Passphrase, BACKOFF_MIN,
 };
 use sc_telemetry_proto::v1::{
-    game_event::GameEventType, ActorCrewRole, ActorLocomotionState, ActorOperatorMode, GameState,
-    QuantumTravelState, TelemetryStreamRequest, TelemetryStreamResponse, VehicleMasterMode,
-    VehicleType,
+    countermeasures::CountermeasureType, game_event::GameEventType,
+    vehicle_door_state::{DoorLockState, DoorOpenState},
+    ActorCrewRole, ActorLocomotionState, ActorOperatorMode, GameState, QuantumTravelState,
+    TelemetryStreamRequest, TelemetryStreamResponse, VehicleComponentDeploymentState,
+    VehicleMasterMode, VehicleType,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -110,9 +112,104 @@ pub enum QuantumState {
     Cooldown,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GaugeValue {
+    pub current: f32,
+    pub max: f32,
+}
+
+impl GaugeValue {
+    pub fn ratio(&self) -> f32 {
+        if self.max > 0.0 {
+            (self.current / self.max).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct VitalsTelemetry {
+    pub health: Option<GaugeValue>,
+    pub oxygen: Option<GaugeValue>,
+    pub hunger: Option<GaugeValue>,
+    pub thirst: Option<GaugeValue>,
+    pub body_temperature: Option<GaugeValue>,
+    pub heart_rate: Option<f32>,
+    pub gravity: Option<f32>,
+    pub pressure: Option<f32>,
+    pub intoxication_level: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FlightInstrumentsTelemetry {
+    pub speed_ms: f32,
+    pub hydrogen_fuel: f32,
+    pub quantum_fuel: Option<f32>,
+    pub g_force_current: Option<f32>,
+    pub g_force_peak: Option<f32>,
+    pub boost_engaged: bool,
+    pub boost_reserves: f32,
+    pub boost_critical: bool,
+    pub altitude_m: Option<f32>,
+    pub radar_altitude_m: f32,
+    pub vertical_speed_ms: f32,
+    pub atmospheric_density: f32,
+    pub heading_deg: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FlightSystemsTelemetry {
+    pub gear_deployed: Option<bool>,
+    pub vtol_deployed: Option<bool>,
+    pub doors_open: Option<bool>,
+    pub doors_locked: Option<bool>,
+    pub lights_enabled: bool,
+    pub coupled: Option<bool>,
+    pub cruise_mode: Option<bool>,
+    pub speed_limiter: Option<bool>,
+    pub g_safe: Option<bool>,
+    pub power_engines: Option<bool>,
+    pub power_weapons: Option<bool>,
+    pub power_shields: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AnnunciatorSummary {
+    pub pwr_warn: bool,
+    pub wpn_warn: bool,
+    pub thr_warn: bool,
+    pub shld_warn: bool,
+    pub cool_warn: bool,
+    pub qdrv_warn: bool,
+    pub prox_warn: bool,
+    pub hit_warn: bool,
+    pub misl_warn: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WeaponItemTelemetry {
+    pub name: String,
+    pub is_powered: bool,
+    pub ready_to_fire: bool,
+    pub in_preset: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WeaponsTelemetry {
+    pub preset_name: String,
+    pub weapons: Vec<WeaponItemTelemetry>,
+    pub decoy_count: u32,
+    pub noise_count: u32,
+    pub gimbals_locked: bool,
+    pub staggered_fire: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct QuantumTelemetry {
     pub state: QuantumState,
+    pub spool_ratio: f32,
+    pub calibration_ratio: f32,
     pub destination: Option<String>,
     pub eta_seconds: Option<f32>,
     pub remaining_distance_m: Option<f64>,
@@ -149,25 +246,33 @@ impl LocationTelemetry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContractTelemetry {
     pub title: String,
     pub giver_name: Option<String>,
     pub current_objective: Option<String>,
     pub objectives_completed: u32,
     pub objectives_total: u32,
+    pub ends_at_unix_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DebugTelemetry {
     pub client_fps: f32,
+    pub frame_time_ms: f32,
+    pub gpu_ms: Option<f32>,
+    pub vram_used_mb: Option<u32>,
+    pub vram_budget_mb: Option<u32>,
     pub server_fps: Option<f32>,
+    pub server_hitch_count: Option<u32>,
     pub ping_ms: Option<f32>,
+    pub packet_loss_percent: Option<f32>,
+    pub universe_time_unix_ms: i64,
     pub shard_name: Option<String>,
     pub shard_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct VehicleTelemetry {
     pub display_name: String,
     pub class_name: String,
@@ -179,6 +284,10 @@ pub struct VehicleTelemetry {
     pub quantum: Option<QuantumTelemetry>,
     pub health: Option<f32>,
     pub shields_level: Option<f32>,
+    pub shield_faces: Vec<f32>,
+    pub instruments: Option<FlightInstrumentsTelemetry>,
+    pub systems: FlightSystemsTelemetry,
+    pub annunciators: AnnunciatorSummary,
     pub under_fire: bool,
     pub missile_warning: bool,
 }
@@ -197,17 +306,20 @@ pub struct TelemetrySnapshot {
     pub contract: Option<ContractTelemetry>,
     pub crime_stat: u32,
     pub uec_balance: Option<i64>,
+    pub initial_uec_balance: Option<i64>,
     pub is_downed: bool,
     pub vital_state: ActorVitalState,
     pub(crate) downed_since: Option<Instant>,
     pub(crate) downed_saw_low_hp: bool,
     pub low_health: bool,
     pub low_oxygen: bool,
+    pub vitals: Option<VitalsTelemetry>,
     pub breathable_atmosphere: bool,
     pub external_temperature: Option<f32>,
     pub ambient_radiation: Option<f32>,
     pub vehicle: Option<VehicleTelemetry>,
     pub last_vehicle: Option<VehicleTelemetry>,
+    pub weapons: Option<WeaponsTelemetry>,
     pub debug: Option<DebugTelemetry>,
 }
 
@@ -226,17 +338,20 @@ impl Default for TelemetrySnapshot {
             contract: None,
             crime_stat: 0,
             uec_balance: None,
+            initial_uec_balance: None,
             is_downed: false,
             vital_state: ActorVitalState::Alive,
             downed_since: None,
             downed_saw_low_hp: false,
             low_health: false,
             low_oxygen: false,
+            vitals: None,
             breathable_atmosphere: true,
             external_temperature: None,
             ambient_radiation: None,
             vehicle: None,
             last_vehicle: None,
+            weapons: None,
             debug: None,
         }
     }
@@ -275,8 +390,15 @@ impl TelemetrySnapshot {
 
             self.debug = game.debug.as_ref().map(|d| DebugTelemetry {
                 client_fps: d.fps,
+                frame_time_ms: d.frame_time_ms,
+                gpu_ms: d.gpu_ms,
+                vram_used_mb: d.vram.as_ref().map(|v| v.used_mb),
+                vram_budget_mb: d.vram.as_ref().map(|v| v.budget_mb),
                 server_fps: d.server.as_ref().map(|s| s.fps),
+                server_hitch_count: d.server.as_ref().map(|s| s.hitch_count),
                 ping_ms: d.network.as_ref().map(|n| n.ping_ms),
+                packet_loss_percent: d.network.as_ref().map(|n| n.packet_loss_percent),
+                universe_time_unix_ms: d.universe_time_unix_ms,
                 shard_name: d
                     .shard_name
                     .as_deref()
@@ -360,6 +482,9 @@ impl TelemetrySnapshot {
                     self.player_name = Some(trimmed_player.to_string());
                 }
                 if state.uec_balance > 0 {
+                    if self.initial_uec_balance.is_none() {
+                        self.initial_uec_balance = Some(state.uec_balance);
+                    }
                     self.uec_balance = Some(state.uec_balance);
                 }
 
@@ -403,6 +528,23 @@ impl TelemetrySnapshot {
             }
 
             if let Some(vitals) = &actor.vitals {
+                let to_gauge = |g: &Option<sc_telemetry_proto::v1::Gauge>| {
+                    g.as_ref().map(|v| GaugeValue {
+                        current: v.current,
+                        max: v.max,
+                    })
+                };
+                self.vitals = Some(VitalsTelemetry {
+                    health: to_gauge(&vitals.health),
+                    oxygen: to_gauge(&vitals.oxygen),
+                    hunger: to_gauge(&vitals.hunger),
+                    thirst: to_gauge(&vitals.thirst),
+                    body_temperature: to_gauge(&vitals.body_temperature),
+                    heart_rate: (vitals.heart_rate > 0.0).then_some(vitals.heart_rate),
+                    gravity: (vitals.gravity >= 0.0).then_some(vitals.gravity),
+                    pressure: (vitals.pressure >= 0.0).then_some(vitals.pressure),
+                    intoxication_level: vitals.intoxication_level,
+                });
                 if let Some(hp) = &vitals.health {
                     if hp.max > 0.0 {
                         let ratio = hp.current / hp.max;
@@ -453,6 +595,7 @@ impl TelemetrySnapshot {
             self.crew_role = CrewRole::Unknown;
             self.operator_mode = OperatorMode::Unknown;
             self.location = None;
+            self.vitals = None;
             self.crime_stat = 0;
         }
 
@@ -484,6 +627,7 @@ impl TelemetrySnapshot {
                     current_objective,
                     objectives_completed: d.objectives_completed,
                     objectives_total: d.objectives_total,
+                    ends_at_unix_ms: d.ends_at_unix_ms,
                 })
             });
 
@@ -510,11 +654,94 @@ impl TelemetrySnapshot {
                     })
                     .unwrap_or((MasterMode::Unknown, false));
 
-                let (under_fire, missile_warning) = vs
+                let annunciators = vs
                     .annunciators
                     .as_ref()
-                    .map(|a| (a.hit >= 3, a.misl >= 3))
-                    .unwrap_or((false, false));
+                    .map(|a| AnnunciatorSummary {
+                        pwr_warn: a.pwr >= 3,
+                        wpn_warn: a.wpn >= 3,
+                        thr_warn: a.thr >= 3,
+                        shld_warn: a.shld >= 3,
+                        cool_warn: a.cool >= 3,
+                        qdrv_warn: a.qdrv >= 3,
+                        prox_warn: a.prox >= 3,
+                        hit_warn: a.hit >= 3,
+                        misl_warn: a.misl >= 3,
+                    })
+                    .unwrap_or_default();
+                let (under_fire, missile_warning) =
+                    (annunciators.hit_warn, annunciators.misl_warn);
+
+                let instruments = vs
+                    .flight
+                    .as_ref()
+                    .and_then(|f| f.instruments.as_ref())
+                    .map(|inst| FlightInstrumentsTelemetry {
+                        speed_ms: inst.speed,
+                        hydrogen_fuel: inst.hydrogen_fuel.clamp(0.0, 1.0),
+                        quantum_fuel: inst.quantum_fuel.map(|q| q.clamp(0.0, 1.0)),
+                        g_force_current: inst.g_meter.as_ref().map(|g| g.current),
+                        g_force_peak: inst.g_meter.as_ref().map(|g| g.max),
+                        boost_engaged: inst.boost.as_ref().is_some_and(|b| b.engaged),
+                        boost_reserves: inst
+                            .boost
+                            .as_ref()
+                            .map(|b| b.reserves.clamp(0.0, 1.0))
+                            .unwrap_or(1.0),
+                        boost_critical: inst.boost.as_ref().is_some_and(|b| b.critical),
+                        altitude_m: inst.altitude,
+                        radar_altitude_m: inst.radar_altitude,
+                        vertical_speed_ms: inst.vertical_speed_indicator,
+                        atmospheric_density: inst.atmospheric_density,
+                        heading_deg: inst.heading,
+                    });
+
+                let deploy_bool = |v: Option<i32>| -> Option<bool> {
+                    v.and_then(|raw| VehicleComponentDeploymentState::try_from(raw).ok())
+                        .and_then(|st| match st {
+                            VehicleComponentDeploymentState::Deployed
+                            | VehicleComponentDeploymentState::Deploying => Some(true),
+                            VehicleComponentDeploymentState::Retracted
+                            | VehicleComponentDeploymentState::Retracting => Some(false),
+                            _ => None,
+                        })
+                };
+                let flight_state = vs.flight.as_ref().and_then(|f| f.state.as_ref());
+                let flight_settings = vs.flight.as_ref().and_then(|f| f.settings.as_ref());
+                let systems = FlightSystemsTelemetry {
+                    gear_deployed: deploy_bool(flight_state.and_then(|s| s.gear)),
+                    vtol_deployed: deploy_bool(flight_state.and_then(|s| s.vtol)),
+                    doors_open: vs.doors.as_ref().and_then(|d| {
+                        match DoorOpenState::try_from(d.open_state).ok() {
+                            Some(DoorOpenState::Opened) => Some(true),
+                            Some(DoorOpenState::Closed) => Some(false),
+                            _ => None,
+                        }
+                    }),
+                    doors_locked: vs.doors.as_ref().and_then(|d| {
+                        match DoorLockState::try_from(d.lock_state).ok() {
+                            Some(DoorLockState::Locked) => Some(true),
+                            Some(DoorLockState::Unlocked) => Some(false),
+                            _ => None,
+                        }
+                    }),
+                    lights_enabled: vs.lights_enabled,
+                    coupled: flight_settings
+                        .and_then(|s| s.ifcs_coupled.as_ref())
+                        .map(|a| a.active),
+                    cruise_mode: flight_settings
+                        .and_then(|s| s.ifcs_cruise_mode.as_ref())
+                        .map(|a| a.active),
+                    speed_limiter: flight_settings
+                        .and_then(|s| s.ifcs_speed_limiter.as_ref())
+                        .map(|a| a.active),
+                    g_safe: flight_settings
+                        .and_then(|s| s.ifcs_g_safe.as_ref())
+                        .map(|a| a.active),
+                    power_engines: vs.power.as_ref().map(|p| p.engines),
+                    power_weapons: vs.power.as_ref().map(|p| p.weapons),
+                    power_shields: vs.power.as_ref().map(|p| p.shield_generators),
+                };
 
                 let kind = match VehicleType::try_from(vs.r#type).ok() {
                     Some(VehicleType::Spaceship) => VehicleKind::Spaceship,
@@ -547,6 +774,8 @@ impl TelemetrySnapshot {
                         .filter(|s| !s.is_empty());
                     QuantumTelemetry {
                         state: q_state,
+                        spool_ratio: qt.spool_ratio.clamp(0.0, 1.0),
+                        calibration_ratio: qt.calibration_ratio.clamp(0.0, 1.0),
                         destination,
                         eta_seconds: qt.eta_seconds.filter(|s| *s >= 0.0),
                         remaining_distance_m: qt.remaining_distance_m.filter(|d| *d >= 0.0),
@@ -564,6 +793,14 @@ impl TelemetrySnapshot {
                     quantum,
                     health: vs.health,
                     shields_level: vs.shields.as_ref().map(|s| s.level),
+                    shield_faces: vs
+                        .shields
+                        .as_ref()
+                        .map(|s| s.faces.iter().map(|f| f.clamp(0.0, 1.0)).collect())
+                        .unwrap_or_default(),
+                    instruments,
+                    systems,
+                    annunciators,
                     under_fire,
                     missile_warning,
                 };
@@ -575,6 +812,35 @@ impl TelemetrySnapshot {
         } else {
             self.vehicle = None;
         }
+
+        self.weapons = frame.weapons.as_ref().map(|wf| {
+            let mut decoy_count = 0u32;
+            let mut noise_count = 0u32;
+            for cm in &wf.countermeasures {
+                match CountermeasureType::try_from(cm.r#type).ok() {
+                    Some(CountermeasureType::Decoy) => decoy_count = decoy_count.saturating_add(cm.amount),
+                    Some(CountermeasureType::Noise) => noise_count = noise_count.saturating_add(cm.amount),
+                    _ => {}
+                }
+            }
+            WeaponsTelemetry {
+                preset_name: wf.preset_name.trim().to_string(),
+                weapons: wf
+                    .weapons
+                    .iter()
+                    .map(|w| WeaponItemTelemetry {
+                        name: w.name.trim().to_string(),
+                        is_powered: w.is_powered,
+                        ready_to_fire: w.ready_to_fire,
+                        in_preset: w.contained_in_preset,
+                    })
+                    .collect(),
+                decoy_count,
+                noise_count,
+                gimbals_locked: wf.settings.as_ref().is_some_and(|s| s.gimbals_locked),
+                staggered_fire: wf.settings.as_ref().is_some_and(|s| s.staggered_fire),
+            }
+        });
     }
 }
 

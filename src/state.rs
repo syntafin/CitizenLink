@@ -816,6 +816,7 @@ pub fn build_preview_fixture(
         ping_ms: Some(26.0),
         shard_name: Some("EU-042".to_string()),
         shard_id: Some("pub_euw1b_042".to_string()),
+        ..Default::default()
     };
 
     let mut snap = TelemetrySnapshot {
@@ -834,6 +835,7 @@ pub fn build_preview_fixture(
             current_objective: Some("Neutralize target near Yela".to_string()),
             objectives_completed: 2,
             objectives_total: 3,
+            ..Default::default()
         }),
         crime_stat: 0,
         uec_balance: Some(4_250_000),
@@ -865,11 +867,13 @@ pub fn build_preview_fixture(
                     destination: Some("microTech".to_string()),
                     eta_seconds: Some(98.0),
                     remaining_distance_m: Some(18_500_000_000.0),
+                    ..Default::default()
                 }),
                 health: Some(0.96),
                 shields_level: Some(1.0),
                 under_fire: false,
                 missile_warning: false,
+                ..Default::default()
             });
         }
         PreviewScenario::Mining => {
@@ -896,6 +900,7 @@ pub fn build_preview_fixture(
                 shields_level: Some(0.88),
                 under_fire: false,
                 missile_warning: false,
+                ..Default::default()
             });
         }
         PreviewScenario::ActiveContract => {
@@ -906,6 +911,7 @@ pub fn build_preview_fixture(
                 current_objective: Some("Deliver 4/6 SCU to Area18".to_string()),
                 objectives_completed: 4,
                 objectives_total: 6,
+                ..Default::default()
             });
             snap.vehicle = Some(VehicleTelemetry {
                 display_name: "Crusader C2 Hercules".to_string(),
@@ -920,6 +926,7 @@ pub fn build_preview_fixture(
                 shields_level: Some(1.0),
                 under_fire: false,
                 missile_warning: false,
+                ..Default::default()
             });
         }
         PreviewScenario::Combat => {
@@ -938,6 +945,7 @@ pub fn build_preview_fixture(
                 shields_level: Some(0.02),
                 under_fire: true,
                 missile_warning: true,
+                ..Default::default()
             });
         }
         PreviewScenario::OnFootEva => {
@@ -1172,6 +1180,7 @@ mod tests {
             shields_level: Some(1.0),
             under_fire: false,
             missile_warning: false,
+            ..Default::default()
         });
 
         let r1 = s.render_with_telemetry(Language::De, &cfg, Some(&snap));

@@ -1308,6 +1308,7 @@ mod tests {
             current_objective: Some("Neutralize target".into()),
             objectives_completed: 1,
             objectives_total: 2,
+            ..Default::default()
         });
 
         let cfg = DownedAlertConfig::default();
@@ -1357,6 +1358,7 @@ mod tests {
             shields_level: Some(1.0),
             under_fire: false,
             missile_warning: false,
+            ..Default::default()
         });
 
         let cfg = DownedAlertConfig::default();

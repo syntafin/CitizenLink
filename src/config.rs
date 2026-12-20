@@ -17,6 +17,113 @@ pub enum UnknownVehicleMode {
     Hide,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetId {
+    Vitals,
+    Ship,
+    Combat,
+    Quantum,
+    Contract,
+    Performance,
+    Environment,
+    Session,
+}
+
+impl WidgetId {
+    pub const ALL: [WidgetId; 8] = [
+        WidgetId::Vitals,
+        WidgetId::Ship,
+        WidgetId::Combat,
+        WidgetId::Quantum,
+        WidgetId::Contract,
+        WidgetId::Performance,
+        WidgetId::Environment,
+        WidgetId::Session,
+    ];
+
+    pub fn to_id(self) -> i32 {
+        match self {
+            WidgetId::Vitals => 0,
+            WidgetId::Ship => 1,
+            WidgetId::Combat => 2,
+            WidgetId::Quantum => 3,
+            WidgetId::Contract => 4,
+            WidgetId::Performance => 5,
+            WidgetId::Environment => 6,
+            WidgetId::Session => 7,
+        }
+    }
+
+    pub fn from_id(id: i32) -> Option<Self> {
+        match id {
+            0 => Some(WidgetId::Vitals),
+            1 => Some(WidgetId::Ship),
+            2 => Some(WidgetId::Combat),
+            3 => Some(WidgetId::Quantum),
+            4 => Some(WidgetId::Contract),
+            5 => Some(WidgetId::Performance),
+            6 => Some(WidgetId::Environment),
+            7 => Some(WidgetId::Session),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WidgetsConfig {
+    #[serde(default = "default_enabled_widgets")]
+    pub enabled: Vec<WidgetId>,
+    #[serde(default = "default_true")]
+    pub show_session_auec_delta: bool,
+}
+
+fn default_enabled_widgets() -> Vec<WidgetId> {
+    WidgetId::ALL.to_vec()
+}
+
+impl Default for WidgetsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_enabled_widgets(),
+            show_session_auec_delta: true,
+        }
+    }
+}
+
+impl WidgetsConfig {
+    #[cfg(test)]
+    pub fn is_enabled(&self, id: WidgetId) -> bool {
+        self.enabled.contains(&id)
+    }
+
+    pub fn set_enabled(&mut self, id: WidgetId, on: bool) {
+        if on {
+            if !self.enabled.contains(&id) {
+                self.enabled.push(id);
+            }
+        } else {
+            self.enabled.retain(|w| *w != id);
+        }
+    }
+
+    pub fn move_up(&mut self, id: WidgetId) {
+        if let Some(pos) = self.enabled.iter().position(|w| *w == id) {
+            if pos > 0 {
+                self.enabled.swap(pos, pos - 1);
+            }
+        }
+    }
+
+    pub fn move_down(&mut self, id: WidgetId) {
+        if let Some(pos) = self.enabled.iter().position(|w| *w == id) {
+            if pos + 1 < self.enabled.len() {
+                self.enabled.swap(pos, pos + 1);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     #[serde(default = "default_discord_app_id")]
@@ -85,6 +192,10 @@ pub struct Config {
     // Blueprint-Erkennung & optionale externe API
     #[serde(default)]
     pub blueprints: BlueprintConfig,
+
+    // Dashboard-Widgets
+    #[serde(default)]
+    pub widgets: WidgetsConfig,
 }
 
 fn default_discord_app_id() -> String {
@@ -149,6 +260,7 @@ impl Default for Config {
             layout: PresenceLayout::default(),
             downed_alerts: DownedAlertConfig::default(),
             blueprints: BlueprintConfig::default(),
+            widgets: WidgetsConfig::default(),
         }
     }
 }
@@ -254,6 +366,52 @@ pub fn set_presence_paused(paused: bool) {
     } else if path.exists() {
         let _ = fs::remove_file(path);
     }
+}
+
+fn appdata_flag_path(name: &str) -> PathBuf {
+    appdata_dir()
+        .map(|dir| dir.join(name))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+fn write_flag_file(name: &str) {
+    let path = appdata_flag_path(name);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let _ = fs::write(path, b"1");
+}
+
+fn take_flag_file(name: &str) -> bool {
+    let path = appdata_flag_path(name);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn clear_main_window_close_request() {
+    let _ = take_flag_file("close_main_window");
+}
+
+pub fn request_main_window_close() {
+    write_flag_file("close_main_window");
+}
+
+pub fn take_main_window_close_request() -> bool {
+    take_flag_file("close_main_window")
+}
+
+pub fn request_config_reload() {
+    write_flag_file("reload_config");
+}
+
+pub fn take_config_reload_request() -> bool {
+    take_flag_file("reload_config")
 }
 
 pub fn legacy_appdata_dir() -> Option<PathBuf> {
@@ -427,6 +585,7 @@ mod tests {
             layout: PresenceLayout::from_preset(LayoutPreset::DetailedPilot),
             downed_alerts: DownedAlertConfig::default(),
             blueprints: BlueprintConfig::default(),
+            widgets: WidgetsConfig::default(),
         };
         cfg.layout.mark_custom();
 
@@ -497,5 +656,25 @@ mod tests {
         assert!(legacy.join("telemetry.cred").exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn widgets_config_toggle_and_reorder_roundtrip() {
+        let mut wcfg = WidgetsConfig::default();
+        assert_eq!(wcfg.enabled.len(), 8);
+        assert!(wcfg.is_enabled(WidgetId::Vitals));
+        assert!(wcfg.show_session_auec_delta);
+
+        wcfg.set_enabled(WidgetId::Environment, false);
+        assert!(!wcfg.is_enabled(WidgetId::Environment));
+        assert_eq!(wcfg.enabled.len(), 7);
+
+        wcfg.move_up(WidgetId::Ship);
+        assert_eq!(wcfg.enabled[0], WidgetId::Ship);
+        assert_eq!(wcfg.enabled[1], WidgetId::Vitals);
+
+        wcfg.move_down(WidgetId::Ship);
+        assert_eq!(wcfg.enabled[0], WidgetId::Vitals);
+        assert_eq!(wcfg.enabled[1], WidgetId::Ship);
     }
 }

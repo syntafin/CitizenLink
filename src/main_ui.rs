@@ -1,0 +1,1097 @@
+use crate::blueprints::{BlueprintEvent, BlueprintHistoryStore};
+use crate::config::{
+    clear_main_window_close_request, is_presence_paused, resolve_config_path, set_presence_paused,
+    take_main_window_close_request, Config, WidgetId,
+};
+use crate::i18n::Language;
+use crate::layout::TimerMode;
+use crate::log_watcher::LogWatcher;
+use crate::parser::apply_log_line;
+use crate::secret_store;
+use crate::settings_ui::{
+    build_ui_texts, BlueprintHistoryItem, CombatWidgetData, ContractWidgetData, EnvWidgetData,
+    IconCache, MainWindow, PerfWidgetData, QuantumWidgetData, SessionWidgetData, ShipWidgetData,
+    VitalsWidgetData, WidgetRowPair, WidgetTexts, WidgetWeaponItem,
+};
+use crate::state::{build_preview_fixture, GameMode, PresenceState, PreviewScenario};
+use crate::telemetry::{
+    ActorVitalState, MasterMode, OperatorMode, QuantumState, TelemetryClient,
+    TelemetryConnectionState, TelemetrySnapshot,
+};
+use slint::{ComponentHandle, ModelRc, Timer, TimerMode as SlintTimerMode, VecModel};
+use std::cell::RefCell;
+use std::fs;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn build_widget_texts(lang: Language) -> WidgetTexts {
+    match lang {
+        Language::De => WidgetTexts {
+            no_telemetry: "Warte auf Live-Telemetrie aus Star Citizen...".into(),
+            no_ship: "Aktuell in keinem Schiff oder Fahrzeug.".into(),
+            no_contract: "Kein aktiver Vertrag verfolgt.".into(),
+            vitals_title: "Vitalwerte".into(),
+            vitals_hp: "Gesundheit".into(),
+            vitals_o2: "Sauerstoff".into(),
+            vitals_hunger: "Hunger".into(),
+            vitals_thirst: "Durst".into(),
+            vitals_hr: "Puls".into(),
+            vitals_temp: "Körper".into(),
+            vitals_no_air: "Kein O₂".into(),
+            ship_title: "Schiffsinformationen".into(),
+            ship_hull: "Hülle".into(),
+            ship_shields: "Schilde".into(),
+            ship_h2: "H₂".into(),
+            ship_qt_fuel: "QT".into(),
+            ship_boost: "Boost".into(),
+            ship_speed: "Geschw.".into(),
+            ship_alt: "Höhe".into(),
+            combat_title: "Combat-Infos".into(),
+            combat_misl_alert: "⚠ RAKETENWARNUNG".into(),
+            combat_hit_alert: "⚠ UNTER BESCHUSS".into(),
+            combat_prox_alert: "⚠ NÄHERUNGSALARM".into(),
+            combat_decoys: "Decoys".into(),
+            combat_noise: "Noise".into(),
+            combat_preset: "Waffen / Modus".into(),
+            combat_armistice: "Armistice".into(),
+            combat_all_clear: "Keine akuten Bedrohungen.".into(),
+            quantum_title: "Quantum & Navigation".into(),
+            quantum_dest: "Zielort".into(),
+            quantum_eta: "ETA".into(),
+            quantum_dist: "Distanz".into(),
+            quantum_spool: "Spool".into(),
+            quantum_calib: "Kalibrierung".into(),
+            quantum_loc: "Aktuelle Position".into(),
+            contract_title: "Aktive Mission".into(),
+            contract_objective: "Aktuelles Ziel".into(),
+            contract_progress: "Fortschritt".into(),
+            perf_title: "Server & Performance".into(),
+            perf_client_fps: "Client FPS".into(),
+            perf_server_fps: "Server FPS".into(),
+            perf_ping: "Ping".into(),
+            perf_vram: "VRAM".into(),
+            perf_shard: "Shard".into(),
+            env_title: "Umgebung & Planet".into(),
+            env_temp: "Außentemp.".into(),
+            env_atmo: "Atmosphäre".into(),
+            env_breathable: "Atembar".into(),
+            env_helmet: "Helm nötig".into(),
+            env_rad: "Strahlung".into(),
+            env_grav: "Schwerkraft".into(),
+            env_pressure: "Druck".into(),
+            env_heading: "Kurs".into(),
+            session_title: "Session & Wirtschaft".into(),
+            session_balance: "Kontostand".into(),
+            session_delta: "Session-Delta".into(),
+            session_recent_bp: "Letzte Blueprints".into(),
+            session_no_bp: "Noch keine Blueprints in dieser Sitzung.".into(),
+        },
+        Language::Fr => WidgetTexts {
+            no_telemetry: "En attente de la télémétrie en direct de Star Citizen...".into(),
+            no_ship: "Aucun vaisseau ou véhicule actif.".into(),
+            no_contract: "Aucun contrat suivi actuellement.".into(),
+            vitals_title: "Signes vitaux".into(),
+            vitals_hp: "Santé".into(),
+            vitals_o2: "Oxygène".into(),
+            vitals_hunger: "Faim".into(),
+            vitals_thirst: "Soif".into(),
+            vitals_hr: "Pouls".into(),
+            vitals_temp: "Corps".into(),
+            vitals_no_air: "Pas d'O₂".into(),
+            ship_title: "Infos vaisseau".into(),
+            ship_hull: "Coque".into(),
+            ship_shields: "Boucliers".into(),
+            ship_h2: "H₂".into(),
+            ship_qt_fuel: "QT".into(),
+            ship_boost: "Boost".into(),
+            ship_speed: "Vitesse".into(),
+            ship_alt: "Altitude".into(),
+            combat_title: "Infos combat".into(),
+            combat_misl_alert: "⚠ ALERTE MISSILE".into(),
+            combat_hit_alert: "⚠ SOUS LE FEU".into(),
+            combat_prox_alert: "⚠ PROXIMITÉ".into(),
+            combat_decoys: "Leurres".into(),
+            combat_noise: "Brouilleur".into(),
+            combat_preset: "Armes / Mode".into(),
+            combat_armistice: "Armistice".into(),
+            combat_all_clear: "Aucune menace immédiate.".into(),
+            quantum_title: "Quantum & Navigation".into(),
+            quantum_dest: "Destination".into(),
+            quantum_eta: "ETA".into(),
+            quantum_dist: "Distance".into(),
+            quantum_spool: "Spool".into(),
+            quantum_calib: "Calibration".into(),
+            quantum_loc: "Position actuelle".into(),
+            contract_title: "Mission active".into(),
+            contract_objective: "Objectif actuel".into(),
+            contract_progress: "Progression".into(),
+            perf_title: "Serveur & Performances".into(),
+            perf_client_fps: "FPS Client".into(),
+            perf_server_fps: "FPS Serveur".into(),
+            perf_ping: "Ping".into(),
+            perf_vram: "VRAM".into(),
+            perf_shard: "Shard".into(),
+            env_title: "Environnement & Planète".into(),
+            env_temp: "Temp. ext.".into(),
+            env_atmo: "Atmosphère".into(),
+            env_breathable: "Respirable".into(),
+            env_helmet: "Casque requis".into(),
+            env_rad: "Radiation".into(),
+            env_grav: "Gravité".into(),
+            env_pressure: "Pression".into(),
+            env_heading: "Cap".into(),
+            session_title: "Session & Économie".into(),
+            session_balance: "Solde".into(),
+            session_delta: "Delta session".into(),
+            session_recent_bp: "Derniers plans".into(),
+            session_no_bp: "Aucun plan reçu pour l'instant.".into(),
+        },
+        Language::En => WidgetTexts {
+            no_telemetry: "Waiting for live Star Citizen telemetry...".into(),
+            no_ship: "Not currently in a ship or vehicle.".into(),
+            no_contract: "No active contract tracked.".into(),
+            vitals_title: "Vitals".into(),
+            vitals_hp: "Health".into(),
+            vitals_o2: "Oxygen".into(),
+            vitals_hunger: "Hunger".into(),
+            vitals_thirst: "Thirst".into(),
+            vitals_hr: "HR".into(),
+            vitals_temp: "Body".into(),
+            vitals_no_air: "No O₂".into(),
+            ship_title: "Ship Info".into(),
+            ship_hull: "Hull".into(),
+            ship_shields: "Shields".into(),
+            ship_h2: "H₂".into(),
+            ship_qt_fuel: "QT".into(),
+            ship_boost: "Boost".into(),
+            ship_speed: "Speed".into(),
+            ship_alt: "Altitude".into(),
+            combat_title: "Combat Info".into(),
+            combat_misl_alert: "⚠ MISSILE WARNING".into(),
+            combat_hit_alert: "⚠ UNDER FIRE".into(),
+            combat_prox_alert: "⚠ PROXIMITY ALERT".into(),
+            combat_decoys: "Decoys".into(),
+            combat_noise: "Noise".into(),
+            combat_preset: "Weapons / Mode".into(),
+            combat_armistice: "Armistice".into(),
+            combat_all_clear: "No immediate threats.".into(),
+            quantum_title: "Quantum & Navigation".into(),
+            quantum_dest: "Destination".into(),
+            quantum_eta: "ETA".into(),
+            quantum_dist: "Distance".into(),
+            quantum_spool: "Spool".into(),
+            quantum_calib: "Calibration".into(),
+            quantum_loc: "Current Location".into(),
+            contract_title: "Active Contract".into(),
+            contract_objective: "Current Objective".into(),
+            contract_progress: "Progress".into(),
+            perf_title: "Server & Performance".into(),
+            perf_client_fps: "Client FPS".into(),
+            perf_server_fps: "Server FPS".into(),
+            perf_ping: "Ping".into(),
+            perf_vram: "VRAM".into(),
+            perf_shard: "Shard".into(),
+            env_title: "Environment & Planet".into(),
+            env_temp: "Ext. Temp".into(),
+            env_atmo: "Atmosphere".into(),
+            env_breathable: "Breathable".into(),
+            env_helmet: "Helmet Req.".into(),
+            env_rad: "Radiation".into(),
+            env_grav: "Gravity".into(),
+            env_pressure: "Pressure".into(),
+            env_heading: "Heading".into(),
+            session_title: "Session & Economy".into(),
+            session_balance: "Balance".into(),
+            session_delta: "Session Delta".into(),
+            session_recent_bp: "Recent Blueprints".into(),
+            session_no_bp: "No blueprints received yet.".into(),
+        },
+    }
+}
+
+fn format_thousands(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if neg {
+        out.push('-');
+    }
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_eta(secs: f32) -> String {
+    let s = secs.max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{}h {:02}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}:{:02} min", s / 60, s % 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+fn format_distance(meters: f64) -> String {
+    let km = meters / 1_000.0;
+    if km >= 1_000_000.0 {
+        format!("{:.1} Gm", km / 1_000_000.0)
+    } else if km >= 1_000.0 {
+        format!("{:.1} Mm", km / 1_000.0)
+    } else if km >= 1.0 {
+        format!("{:.0} km", km)
+    } else {
+        format!("{:.0} m", meters)
+    }
+}
+
+fn build_widget_rows(enabled: &[WidgetId]) -> ModelRc<WidgetRowPair> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < enabled.len() {
+        let left = enabled[i].to_id();
+        let right = if i + 1 < enabled.len() {
+            enabled[i + 1].to_id()
+        } else {
+            -1
+        };
+        rows.push(WidgetRowPair {
+            left_id: left,
+            right_id: right,
+        });
+        i += 2;
+    }
+    ModelRc::new(VecModel::from(rows))
+}
+
+fn build_vitals_data(snap: Option<&TelemetrySnapshot>, lang: Language) -> VitalsWidgetData {
+    let Some(s) = snap else {
+        return VitalsWidgetData::default();
+    };
+    let Some(v) = &s.vitals else {
+        return VitalsWidgetData::default();
+    };
+
+    let hp_r = v.health.map(|g| g.ratio()).unwrap_or(1.0);
+    let o2_r = v.oxygen.map(|g| g.ratio()).unwrap_or(1.0);
+    let hu_r = v.hunger.map(|g| g.ratio()).unwrap_or(1.0);
+    let th_r = v.thirst.map(|g| g.ratio()).unwrap_or(1.0);
+
+    let vital_state_text = match (s.vital_state, lang) {
+        (ActorVitalState::Alive, Language::De) => "Aktiv",
+        (ActorVitalState::Alive, Language::Fr) => "Vivant",
+        (ActorVitalState::Alive, Language::En) => "Alive",
+        (ActorVitalState::Incapacitated, Language::De) => "Bewusstlos",
+        (ActorVitalState::Incapacitated, Language::Fr) => "Inconscient",
+        (ActorVitalState::Incapacitated, Language::En) => "Downed",
+        (ActorVitalState::Dead, Language::De) => "Tot",
+        (ActorVitalState::Dead, Language::Fr) => "Mort",
+        (ActorVitalState::Dead, Language::En) => "Dead",
+    };
+
+    let intox_text = match (v.intoxication_level, lang) {
+        (1, Language::De) => "Leicht berauscht",
+        (2, Language::De) => "Berauscht",
+        (3.., Language::De) => "Überdosis!",
+        (1, Language::Fr) => "Légèrement ivre",
+        (2, Language::Fr) => "Intoxiqué",
+        (3.., Language::Fr) => "Overdose !",
+        (1, Language::En) => "Mild Intox.",
+        (2, Language::En) => "Intoxicated",
+        (3.., Language::En) => "Overdosed!",
+        _ => "",
+    };
+
+    VitalsWidgetData {
+        has_data: true,
+        health_ratio: hp_r,
+        health_text: format!("{}%", (hp_r * 100.0).round() as i32).into(),
+        oxygen_ratio: o2_r,
+        oxygen_text: format!("{}%", (o2_r * 100.0).round() as i32).into(),
+        hunger_ratio: hu_r,
+        hunger_text: format!("{}%", (hu_r * 100.0).round() as i32).into(),
+        thirst_ratio: th_r,
+        thirst_text: format!("{}%", (th_r * 100.0).round() as i32).into(),
+        heart_rate_text: v
+            .heart_rate
+            .map(|hr| format!("{} BPM", hr.round() as i32))
+            .unwrap_or_default()
+            .into(),
+        body_temp_text: v
+            .body_temperature
+            .map(|t| format!("{:.1}°C", t.current))
+            .unwrap_or_default()
+            .into(),
+        intox_level: v.intoxication_level,
+        intox_text: intox_text.into(),
+        breathable: s.breathable_atmosphere,
+        vital_state_text: vital_state_text.into(),
+        is_downed: s.is_downed || s.vital_state != ActorVitalState::Alive,
+    }
+}
+
+fn build_ship_data(snap: Option<&TelemetrySnapshot>) -> ShipWidgetData {
+    let Some(v) = snap.and_then(|s| s.vehicle.as_ref()) else {
+        return ShipWidgetData::default();
+    };
+
+    let master_mode = match v.master_mode {
+        MasterMode::Nav => {
+            if v.quantum_spooled {
+                "NAV • QT"
+            } else {
+                "NAV"
+            }
+        }
+        MasterMode::Scm => "SCM",
+        MasterMode::Stealth => "STEALTH",
+        MasterMode::Unknown => "",
+    };
+
+    let hull_r = v.health.unwrap_or(1.0).clamp(0.0, 1.0);
+    let shield_r = v.shields_level.unwrap_or(0.0).clamp(0.0, 1.0);
+
+    let (h2_r, has_qt, qt_r, boost_r, boost_crit, speed_text, alt_text, g_text) =
+        if let Some(inst) = &v.instruments {
+            let alt = if let Some(asl) = inst.altitude_m {
+                if inst.radar_altitude_m > 0.0 && inst.radar_altitude_m < 2000.0 {
+                    format!("{:.0} m (R)", inst.radar_altitude_m)
+                } else {
+                    format!("{:.0} m", asl)
+                }
+            } else if inst.radar_altitude_m > 0.0 {
+                format!("{:.0} m", inst.radar_altitude_m)
+            } else {
+                "—".to_string()
+            };
+            let g_str = inst
+                .g_force_current
+                .map(|g| format!("{:.1} G", g))
+                .unwrap_or_default();
+            (
+                inst.hydrogen_fuel,
+                inst.quantum_fuel.is_some(),
+                inst.quantum_fuel.unwrap_or(0.0),
+                inst.boost_reserves,
+                inst.boost_critical,
+                format!("{:.0} m/s", inst.speed_ms),
+                alt,
+                g_str,
+            )
+        } else {
+            (
+                0.0,
+                false,
+                0.0,
+                0.0,
+                false,
+                "—".to_string(),
+                "—".to_string(),
+                String::new(),
+            )
+        };
+
+    let gear_text = match v.systems.gear_deployed {
+        Some(true) => "GEAR ▼",
+        Some(false) => "GEAR ▲",
+        None => "",
+    };
+    let vtol_text = match v.systems.vtol_deployed {
+        Some(true) => "VTOL ON",
+        _ => "",
+    };
+    let doors_text = match (v.systems.doors_open, v.systems.doors_locked) {
+        (Some(true), _) => "DOORS OPEN",
+        (Some(false), Some(true)) => "LOCKED",
+        _ => "",
+    };
+    let coupled_text = match v.systems.coupled {
+        Some(true) => "CPLD",
+        Some(false) => "DECPLD",
+        None => "",
+    };
+
+    ShipWidgetData {
+        has_data: true,
+        name: if !v.display_name.is_empty() {
+            v.display_name.clone()
+        } else {
+            v.class_name.clone()
+        }
+        .into(),
+        manufacturer: v.manufacturer.clone().into(),
+        master_mode: master_mode.into(),
+        hull_ratio: hull_r,
+        hull_text: format!("{}%", (hull_r * 100.0).round() as i32).into(),
+        shield_ratio: shield_r,
+        shield_text: if v.shields_level.is_some() {
+            format!("{}%", (shield_r * 100.0).round() as i32)
+        } else {
+            "—".to_string()
+        }
+        .into(),
+        shield_face_count: v.shield_faces.len() as i32,
+        shield_f0: v.shield_faces.first().copied().unwrap_or(0.0),
+        shield_f1: v.shield_faces.get(1).copied().unwrap_or(0.0),
+        shield_f2: v.shield_faces.get(2).copied().unwrap_or(0.0),
+        shield_f3: v.shield_faces.get(3).copied().unwrap_or(0.0),
+        hydrogen_ratio: h2_r,
+        hydrogen_text: format!("{}%", (h2_r * 100.0).round() as i32).into(),
+        has_quantum_fuel: has_qt,
+        quantum_fuel_ratio: qt_r,
+        quantum_fuel_text: format!("{}%", (qt_r * 100.0).round() as i32).into(),
+        boost_ratio: boost_r,
+        boost_text: format!("{}%", (boost_r * 100.0).round() as i32).into(),
+        boost_critical: boost_crit,
+        speed_text: speed_text.into(),
+        altitude_text: alt_text.into(),
+        g_force_text: g_text.into(),
+        is_landed: v.is_landed,
+        gear_text: gear_text.into(),
+        vtol_text: vtol_text.into(),
+        doors_text: doors_text.into(),
+        coupled_text: coupled_text.into(),
+        cruise_active: v.systems.cruise_mode.unwrap_or(false),
+    }
+}
+
+fn build_combat_data(snap: Option<&TelemetrySnapshot>) -> CombatWidgetData {
+    let Some(s) = snap else {
+        return CombatWidgetData::default();
+    };
+    let ann = s
+        .vehicle
+        .as_ref()
+        .map(|v| v.annunciators.clone())
+        .unwrap_or_default();
+    let op_str = match s.operator_mode {
+        OperatorMode::Combat => "Combat",
+        OperatorMode::Missile => "Missile",
+        OperatorMode::Turret => "Turret",
+        OperatorMode::Mining => "Mining",
+        OperatorMode::Salvage => "Salvage",
+        OperatorMode::Scanning => "Scanning",
+        OperatorMode::Flight => "Flight",
+        OperatorMode::QuantumNavigation => "Quantum",
+        _ => "",
+    };
+
+    let (decoy, noise, preset, gimbals, weapons) = if let Some(wf) = &s.weapons {
+        let items: Vec<WidgetWeaponItem> = wf
+            .weapons
+            .iter()
+            .take(5)
+            .map(|w| WidgetWeaponItem {
+                name: w.name.clone().into(),
+                powered: w.is_powered,
+                ready: w.ready_to_fire,
+                in_preset: w.in_preset,
+            })
+            .collect();
+        (
+            wf.decoy_count as i32,
+            wf.noise_count as i32,
+            wf.preset_name.clone(),
+            wf.gimbals_locked,
+            ModelRc::new(VecModel::from(items)),
+        )
+    } else {
+        (0, 0, String::new(), false, ModelRc::default())
+    };
+
+    CombatWidgetData {
+        has_data: true,
+        missile_warning: ann.misl_warn,
+        under_fire: ann.hit_warn,
+        prox_warning: ann.prox_warn,
+        decoy_count: decoy,
+        noise_count: noise,
+        preset_name: preset.into(),
+        gimbals_locked: gimbals,
+        operator_mode: op_str.into(),
+        crime_stat: s.crime_stat as i32,
+        armistice: s.location.as_ref().is_some_and(|l| l.armistice_zone),
+        warn_pwr: ann.pwr_warn,
+        warn_wpn: ann.wpn_warn,
+        warn_thr: ann.thr_warn,
+        warn_shld: ann.shld_warn,
+        warn_cool: ann.cool_warn,
+        weapons,
+    }
+}
+
+fn build_quantum_data(snap: Option<&TelemetrySnapshot>, lang: Language) -> QuantumWidgetData {
+    let Some(s) = snap else {
+        return QuantumWidgetData::default();
+    };
+    let qt = s.vehicle.as_ref().and_then(|v| v.quantum.as_ref());
+    let (qt_state_text, qt_active, dest, spool, calib, eta, dist) = if let Some(q) = qt {
+        let st = match (q.state, lang) {
+            (QuantumState::Off, _) => "OFF",
+            (QuantumState::Idle, Language::De) => "Bereit",
+            (QuantumState::Idle, Language::Fr) => "Prêt",
+            (QuantumState::Idle, Language::En) => "Idle",
+            (QuantumState::Aligning, Language::De) => "Kalibriert",
+            (QuantumState::Aligning, Language::Fr) => "Alignement",
+            (QuantumState::Aligning, Language::En) => "Aligning",
+            (QuantumState::Traveling, Language::De) => "Im Sprung",
+            (QuantumState::Traveling, Language::Fr) => "En saut",
+            (QuantumState::Traveling, Language::En) => "Traveling",
+            (QuantumState::Cooldown, _) => "Cooldown",
+            (QuantumState::Unknown, _) => "",
+        };
+        let active = matches!(q.state, QuantumState::Aligning | QuantumState::Traveling);
+        (
+            st.to_string(),
+            active,
+            q.destination.clone().unwrap_or_default(),
+            q.spool_ratio,
+            q.calibration_ratio,
+            q.eta_seconds.map(format_eta).unwrap_or_default(),
+            q.remaining_distance_m
+                .map(format_distance)
+                .unwrap_or_default(),
+        )
+    } else {
+        (String::new(), false, String::new(), 0.0, 0.0, String::new(), String::new())
+    };
+
+    let (loc_path, juris, armistice) = if let Some(l) = &s.location {
+        (
+            l.full_path(),
+            l.jurisdiction.clone().unwrap_or_default(),
+            l.armistice_zone,
+        )
+    } else {
+        (String::new(), String::new(), false)
+    };
+
+    QuantumWidgetData {
+        has_data: qt.is_some() || !loc_path.is_empty(),
+        qt_state_text: qt_state_text.into(),
+        qt_active,
+        destination: dest.into(),
+        spool_ratio: spool,
+        calib_ratio: calib,
+        eta_text: eta.into(),
+        distance_text: dist.into(),
+        location_path: loc_path.into(),
+        jurisdiction: juris.into(),
+        armistice,
+    }
+}
+
+fn build_contract_data(snap: Option<&TelemetrySnapshot>) -> ContractWidgetData {
+    let Some(c) = snap.and_then(|s| s.contract.as_ref()) else {
+        return ContractWidgetData::default();
+    };
+    let ratio = if c.objectives_total > 0 {
+        (c.objectives_completed as f32 / c.objectives_total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let progress_text = if c.objectives_total > 0 {
+        format!("{} / {}", c.objectives_completed, c.objectives_total)
+    } else {
+        String::new()
+    };
+    let expiry_text = c
+        .ends_at_unix_ms
+        .and_then(|end_ms| {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_millis() as i64;
+            let rem_s = (end_ms - now_ms) / 1000;
+            if rem_s > 0 {
+                Some(format!("⏱ {}", format_eta(rem_s as f32)))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+
+    ContractWidgetData {
+        has_data: true,
+        title: c.title.clone().into(),
+        giver: c.giver_name.clone().unwrap_or_default().into(),
+        objective: c.current_objective.clone().unwrap_or_default().into(),
+        progress_ratio: ratio,
+        progress_text: progress_text.into(),
+        expiry_text: expiry_text.into(),
+    }
+}
+
+fn build_perf_data(snap: Option<&TelemetrySnapshot>) -> PerfWidgetData {
+    let Some(d) = snap.and_then(|s| s.debug.as_ref()) else {
+        return PerfWidgetData::default();
+    };
+    let c_lvl = if d.client_fps >= 45.0 {
+        1
+    } else if d.client_fps >= 25.0 {
+        2
+    } else {
+        3
+    };
+    let s_lvl = match d.server_fps {
+        Some(sf) if sf >= 15.0 => 1,
+        Some(sf) if sf >= 8.0 => 2,
+        Some(_) => 3,
+        None => 2,
+    };
+    let (has_vram, vram_ratio, vram_text) = match (d.vram_used_mb, d.vram_budget_mb) {
+        (Some(used), Some(budget)) if budget > 0 => (
+            true,
+            (used as f32 / budget as f32).clamp(0.0, 1.0),
+            format!("{:.1} / {:.1} GB", used as f32 / 1024.0, budget as f32 / 1024.0),
+        ),
+        _ => (false, 0.0, String::new()),
+    };
+
+    PerfWidgetData {
+        has_data: true,
+        client_fps_text: format!("{:.0}", d.client_fps).into(),
+        client_fps_level: c_lvl,
+        frame_time_text: if d.frame_time_ms > 0.0 {
+            format!("{:.1} ms", d.frame_time_ms)
+        } else {
+            String::new()
+        }
+        .into(),
+        server_fps_text: d
+            .server_fps
+            .map(|sf| format!("{:.1}", sf))
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+        server_fps_level: s_lvl,
+        server_hitches_text: d
+            .server_hitch_count
+            .filter(|&h| h > 0)
+            .map(|h| format!("Hitches: {h}"))
+            .unwrap_or_default()
+            .into(),
+        ping_text: d
+            .ping_ms
+            .map(|p| format!("{:.0} ms", p))
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+        packet_loss_text: d
+            .packet_loss_percent
+            .filter(|&pl| pl > 0.05)
+            .map(|pl| format!("Loss: {:.1}%", pl))
+            .unwrap_or_default()
+            .into(),
+        has_vram,
+        vram_ratio,
+        vram_text: vram_text.into(),
+        shard_text: d
+            .shard_name
+            .clone()
+            .or_else(|| d.shard_id.clone())
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+fn build_env_data(snap: Option<&TelemetrySnapshot>) -> EnvWidgetData {
+    let Some(s) = snap else {
+        return EnvWidgetData::default();
+    };
+    let has_any = s.external_temperature.is_some()
+        || s.ambient_radiation.is_some()
+        || s.vitals.as_ref().is_some_and(|v| v.gravity.is_some());
+    if !has_any {
+        return EnvWidgetData::default();
+    }
+
+    let ext_temp = s.external_temperature;
+    let rad = s.ambient_radiation.unwrap_or(0.0);
+    let grav = s.vitals.as_ref().and_then(|v| v.gravity);
+    let press = s.vitals.as_ref().and_then(|v| v.pressure);
+    let heading = s
+        .vehicle
+        .as_ref()
+        .and_then(|v| v.instruments.as_ref())
+        .map(|i| i.heading_deg);
+
+    EnvWidgetData {
+        has_data: true,
+        ext_temp_text: ext_temp
+            .map(|t| format!("{:.1}°C", t))
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+        ext_temp_extreme: ext_temp.is_some_and(|t| t <= -35.0 || t >= 55.0),
+        breathable: s.breathable_atmosphere,
+        radiation_text: format!("{:.2} mSv", rad).into(),
+        radiation_high: rad > 0.5,
+        gravity_text: grav
+            .map(|g| format!("{:.2} G", g))
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+        pressure_text: press
+            .map(|p| format!("{:.2} atm", p))
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+        atmo_density_text: String::new().into(),
+        heading_text: heading
+            .map(|h| format!("{:.0}°", h))
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+fn build_session_data(
+    snap: Option<&TelemetrySnapshot>,
+    bp_history: &[BlueprintEvent],
+    show_delta: bool,
+) -> SessionWidgetData {
+    let balance = snap.and_then(|s| s.uec_balance);
+    let initial = snap.and_then(|s| s.initial_uec_balance);
+    let delta = match (balance, initial) {
+        (Some(cur), Some(init)) => Some(cur - init),
+        _ => None,
+    };
+    let (has_delta, delta_text, delta_pos, delta_neg) = match delta {
+        Some(d) if d > 0 => (true, format!("+{} aUEC", format_thousands(d)), true, false),
+        Some(d) if d < 0 => (true, format!("{} aUEC", format_thousands(d)), false, true),
+        Some(_) => (true, "±0 aUEC".to_string(), false, false),
+        None => (false, String::new(), false, false),
+    };
+
+    let recent: Vec<String> = bp_history
+        .iter()
+        .take(3)
+        .map(|ev| ev.name.clone())
+        .collect();
+
+    SessionWidgetData {
+        has_balance: balance.is_some(),
+        balance_text: balance
+            .map(|b| format!("{} aUEC", format_thousands(b)))
+            .unwrap_or_default()
+            .into(),
+        show_delta,
+        has_delta,
+        delta_text: delta_text.into(),
+        delta_positive: delta_pos,
+        delta_negative: delta_neg,
+        crime_stat: snap.map(|s| s.crime_stat as i32).unwrap_or(0),
+        recent_bp_count: recent.len() as i32,
+        recent_bp_1: recent.first().cloned().unwrap_or_default().into(),
+        recent_bp_2: recent.get(1).cloned().unwrap_or_default().into(),
+        recent_bp_3: recent.get(2).cloned().unwrap_or_default().into(),
+    }
+}
+
+struct MainAppState {
+    config: Config,
+    config_mtime: Option<SystemTime>,
+    telemetry: TelemetryClient,
+    log_watcher: LogWatcher,
+    log_state: PresenceState,
+    bp_history: Vec<BlueprintEvent>,
+    tick: u32,
+}
+
+impl MainAppState {
+    fn new() -> Self {
+        let cfg_path = resolve_config_path();
+        let config_mtime = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+        let config = Config::load(&cfg_path);
+        let stored_pass = secret_store::load_passphrase();
+        let telemetry = TelemetryClient::start(
+            config.use_telemetry,
+            config.telemetry_port,
+            stored_pass,
+        );
+        let mut log_watcher = LogWatcher::new();
+        let mut log_state = PresenceState::default();
+        let (lines, reset) = log_watcher.poll(&config);
+        if reset {
+            log_state.reset();
+        }
+        for line in &lines {
+            apply_log_line(&mut log_state, line);
+        }
+        let bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+
+        Self {
+            config,
+            config_mtime,
+            telemetry,
+            log_watcher,
+            log_state,
+            bp_history,
+            tick: 0,
+        }
+    }
+
+    fn reload_if_config_changed(&mut self) {
+        let cfg_path = resolve_config_path();
+        let cur_mtime = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+        if cur_mtime != self.config_mtime {
+            self.config_mtime = cur_mtime;
+            self.config = Config::load(&cfg_path);
+            self.telemetry.reconfigure(
+                self.config.use_telemetry,
+                self.config.telemetry_port,
+                secret_store::load_passphrase(),
+            );
+        }
+    }
+
+    fn poll_log(&mut self) {
+        let (lines, reset) = self.log_watcher.poll(&self.config);
+        if reset {
+            self.log_state.reset();
+        }
+        for line in &lines {
+            apply_log_line(&mut self.log_state, line);
+        }
+    }
+}
+
+fn sync_main_window(win: &MainWindow, st: &MainAppState, icons: &IconCache) {
+    let lang = Language::from_config_str(&st.config.language);
+    let tr = lang.strings();
+
+    win.set_tr(build_ui_texts(lang));
+    win.set_wt(build_widget_texts(lang));
+
+    let live_snap = if st.config.use_telemetry {
+        st.telemetry.latest()
+    } else {
+        None
+    };
+
+    // Telemetry status pill
+    let (tel_text, tel_level) = if !st.config.use_telemetry {
+        (tr.tray_telemetry_log_fallback.to_string(), 0)
+    } else {
+        match st.telemetry.connection_state() {
+            TelemetryConnectionState::Connected => (tr.tray_telemetry_connected.to_string(), 1),
+            TelemetryConnectionState::Connecting => (
+                match lang {
+                    Language::De => "Telemetrie: Verbinde...",
+                    Language::Fr => "Télémétrie : Connexion...",
+                    Language::En => "Telemetry: Connecting...",
+                }
+                .to_string(),
+                2,
+            ),
+            TelemetryConnectionState::Unauthenticated => (tr.tray_telemetry_unauth.to_string(), 3),
+            TelemetryConnectionState::MissingPassphrase => (
+                match lang {
+                    Language::De => "Keine Passphrase",
+                    Language::Fr => "Sans phrase secrète",
+                    Language::En => "No passphrase",
+                }
+                .to_string(),
+                2,
+            ),
+            _ => (tr.tray_telemetry_log_fallback.to_string(), 0),
+        }
+    };
+    win.set_telemetry_status_text(tel_text.into());
+    win.set_telemetry_status_level(tel_level);
+
+    // Pilot headline
+    let pilot_name = live_snap
+        .as_ref()
+        .and_then(|s| s.player_name.clone())
+        .or_else(|| st.log_state.player_name.clone());
+    let headline = match pilot_name {
+        Some(name) if !name.trim().is_empty() => format!("Citizen {name}"),
+        _ => "CitizenLink".to_string(),
+    };
+    win.set_dash_pilot_headline(headline.into());
+    win.set_dash_presence_active(!is_presence_paused());
+
+    // Discord Rich Presence preview
+    let (rendered, is_live) = if let Some(ref snap) = live_snap {
+        let mut s = st.log_state.clone();
+        if s.env.is_none() {
+            s.env = Some(if !st.config.preferred_env.trim().is_empty() {
+                st.config.preferred_env.trim().to_string()
+            } else {
+                "LIVE".to_string()
+            });
+        }
+        (s.render_with_telemetry(lang, &st.config, Some(snap)), true)
+    } else if st.log_watcher.current_path().is_some()
+        && !matches!(st.log_state.mode, GameMode::Startup)
+    {
+        (st.log_state.render_with_telemetry(lang, &st.config, None), true)
+    } else {
+        let (fs, fsnap) =
+            build_preview_fixture(PreviewScenario::QuantumFlight, &st.config.preferred_env);
+        let tel_opt = st.config.use_telemetry.then_some(&fsnap);
+        (fs.render_with_telemetry(lang, &st.config, tel_opt), false)
+    };
+
+    let timer_str = match st.config.layout.timer {
+        TimerMode::Off => String::new(),
+        TimerMode::ModeElapsed => "00:14:28".to_string(),
+        TimerMode::SessionElapsed => "01:22:05".to_string(),
+    };
+    win.set_show_live_data(is_live);
+    win.set_preview_details(rendered.details.into());
+    win.set_preview_state(rendered.state.into());
+    win.set_preview_timer(timer_str.into());
+    win.set_preview_large_icon(icons.get_large(&rendered.large_image));
+    if let Some(ref small_key) = rendered.small_image {
+        win.set_preview_has_small_icon(true);
+        win.set_preview_small_icon(icons.get_small(small_key));
+    } else {
+        win.set_preview_has_small_icon(false);
+    }
+
+    // Widgets
+    win.set_widget_rows(build_widget_rows(&st.config.widgets.enabled));
+    win.set_vitals_data(build_vitals_data(live_snap.as_ref(), lang));
+    win.set_ship_data(build_ship_data(live_snap.as_ref()));
+    win.set_combat_data(build_combat_data(live_snap.as_ref()));
+    win.set_quantum_data(build_quantum_data(live_snap.as_ref(), lang));
+    win.set_contract_data(build_contract_data(live_snap.as_ref()));
+    win.set_perf_data(build_perf_data(live_snap.as_ref()));
+    win.set_env_data(build_env_data(live_snap.as_ref()));
+    win.set_session_data(build_session_data(
+        live_snap.as_ref(),
+        &st.bp_history,
+        st.config.widgets.show_session_auec_delta,
+    ));
+
+    // Blueprints feed
+    let bp_items: Vec<BlueprintHistoryItem> = st
+        .bp_history
+        .iter()
+        .map(|ev| {
+            let mut meta_parts = Vec::new();
+            if let Some(ref loc) = ev.location {
+                meta_parts.push(loc.clone());
+            }
+            if let Some(ref shard) = ev.shard {
+                meta_parts.push(shard.clone());
+            }
+            if let Some(ref player) = ev.player_name {
+                meta_parts.push(player.clone());
+            }
+            BlueprintHistoryItem {
+                name: ev.name.clone().into(),
+                timestamp: ev.timestamp_utc.clone().into(),
+                meta: meta_parts.join(" • ").into(),
+                api_sent: ev.api_dispatched,
+            }
+        })
+        .collect();
+    let count_label = if bp_items.is_empty() {
+        String::new()
+    } else {
+        format!("({})", bp_items.len())
+    };
+    win.set_bp_count_label(count_label.into());
+    win.set_bp_history(ModelRc::new(VecModel::from(bp_items)));
+}
+
+pub fn run_main_window(initial_tab: i32) {
+    clear_main_window_close_request();
+
+    let Ok(win) = MainWindow::new() else {
+        return;
+    };
+    win.set_active_tab(initial_tab.clamp(0, 1));
+
+    let icons = Rc::new(IconCache::load());
+    let state = Rc::new(RefCell::new(MainAppState::new()));
+
+    sync_main_window(&win, &state.borrow(), &icons);
+
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_toggle_presence_paused(move || {
+            let next_paused = !is_presence_paused();
+            set_presence_paused(next_paused);
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st_rc.borrow(), &icons_rc);
+            }
+        });
+    }
+    {
+        win.on_open_settings(move |tab| {
+            if let Ok(exe) = std::env::current_exe() {
+                let mut cmd = std::process::Command::new(exe);
+                if tab >= 0 {
+                    cmd.arg("--settings-tab").arg(tab.to_string());
+                } else {
+                    cmd.arg("--settings");
+                }
+                let _ = cmd.spawn();
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_refresh_blueprints(move || {
+            let mut st = st_rc.borrow_mut();
+            st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_clear_blueprints(move || {
+            let mut store = BlueprintHistoryStore::load_default();
+            let _ = store.clear();
+            let mut st = st_rc.borrow_mut();
+            st.bp_history.clear();
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
+
+    let timer = Timer::default();
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
+            if take_main_window_close_request() {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                }
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                {
+                    let mut st = st_rc.borrow_mut();
+                    st.tick = st.tick.wrapping_add(1);
+                    if st.tick % 3 == 0 {
+                        st.reload_if_config_changed();
+                    }
+                    if st.tick % 5 == 0 {
+                        st.poll_log();
+                        st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+                    }
+                }
+                sync_main_window(&w, &st_rc.borrow(), &icons_rc);
+            }
+        });
+    }
+
+    let _ = win.run();
+    drop(timer);
+}

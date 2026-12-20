@@ -6,8 +6,8 @@ use crate::blueprints::{
     self, BlueprintEndpoint, BlueprintEndpointKind, BlueprintEvent, BlueprintHistoryStore,
 };
 use crate::config::{
-    discover_sc_base_dirs, is_presence_paused, resolve_config_path, resolve_writable_config_path,
-    set_presence_paused, Config, UnknownVehicleMode,
+    discover_sc_base_dirs, is_presence_paused, request_config_reload, resolve_config_path,
+    resolve_writable_config_path, set_presence_paused, Config, UnknownVehicleMode, WidgetId,
 };
 use crate::i18n::{Language, Strings};
 use crate::layout::{
@@ -52,7 +52,7 @@ const ALL_SCENARIOS: [PreviewScenario; 6] = [
     PreviewScenario::Downed,
 ];
 
-struct IconCache {
+pub(crate) struct IconCache {
     large: HashMap<&'static str, Image>,
     small: HashMap<&'static str, Image>,
     fallback_large: Image,
@@ -68,7 +68,7 @@ fn decode_resampled(bytes: &[u8], target_px: u32) -> Option<Image> {
 }
 
 impl IconCache {
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let mut large = HashMap::new();
         let mut small = HashMap::new();
         let entries: [(&'static str, &[u8]); 5] = [
@@ -94,14 +94,14 @@ impl IconCache {
         }
     }
 
-    fn get_large(&self, key: &str) -> Image {
+    pub(crate) fn get_large(&self, key: &str) -> Image {
         self.large
             .get(key)
             .cloned()
             .unwrap_or_else(|| self.fallback_large.clone())
     }
 
-    fn get_small(&self, key: &str) -> Image {
+    pub(crate) fn get_small(&self, key: &str) -> Image {
         self.small
             .get(key)
             .cloned()
@@ -484,7 +484,7 @@ fn scenario_label(s: PreviewScenario, lang: Language) -> &'static str {
     }
 }
 
-fn build_ui_texts(lang: Language) -> UiTexts {
+pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
     let tr = lang.strings();
     let (
         blocks_hint,
@@ -1126,7 +1126,159 @@ fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "No blueprints received yet. New drops will appear here automatically.",
         }
         .into(),
+        nav_widgets: match lang {
+            Language::De => "Dashboard & Widgets",
+            Language::Fr => "Tableau de bord & Widgets",
+            Language::En => "Dashboard & Widgets",
+        }
+        .into(),
+        btn_open_settings: match lang {
+            Language::De => "Einstellungen",
+            Language::Fr => "Paramètres",
+            Language::En => "Settings",
+        }
+        .into(),
+        btn_configure_bp_api: match lang {
+            Language::De => "API konfigurieren",
+            Language::Fr => "Configurer l'API",
+            Language::En => "Configure API",
+        }
+        .into(),
+        tools_title: match lang {
+            Language::De => "Erweitert & Werkzeuge",
+            Language::Fr => "Avancé & Outils",
+            Language::En => "Advanced & Tools",
+        }
+        .into(),
+        tools_desc: match lang {
+            Language::De => "Direktzugriff auf Konfigurationsdatei, Setup-Assistent und sofortiges Neuladen.",
+            Language::Fr => "Accès direct au fichier de configuration, à l'assistant et au rechargement.",
+            Language::En => "Direct access to the configuration file, setup wizard, and instant reload.",
+        }
+        .into(),
+        tools_open_config: match lang {
+            Language::De => "config.toml öffnen",
+            Language::Fr => "Ouvrir config.toml",
+            Language::En => "Open config.toml",
+        }
+        .into(),
+        tools_run_wizard: match lang {
+            Language::De => "Setup-Assistent starten",
+            Language::Fr => "Lancer l'assistant",
+            Language::En => "Run Setup Wizard",
+        }
+        .into(),
+        tools_reload: match lang {
+            Language::De => "Neu laden",
+            Language::Fr => "Recharger",
+            Language::En => "Reload",
+        }
+        .into(),
+        widgets_settings_title: match lang {
+            Language::De => "Dashboard-Widgets",
+            Language::Fr => "Widgets du tableau de bord",
+            Language::En => "Dashboard Widgets",
+        }
+        .into(),
+        widgets_settings_desc: match lang {
+            Language::De => "Wähle aus, welche Live-Telemetrie-Widgets im Dashboard angezeigt werden, und passe ihre Reihenfolge an.",
+            Language::Fr => "Choisissez quels widgets de télémétrie en direct afficher et ajustez leur ordre.",
+            Language::En => "Choose which live telemetry widgets appear on the Dashboard and adjust their order.",
+        }
+        .into(),
+        widgets_session_delta_label: match lang {
+            Language::De => "Session aUEC-Delta anzeigen",
+            Language::Fr => "Afficher le delta aUEC de session",
+            Language::En => "Show session aUEC delta",
+        }
+        .into(),
+        widgets_session_delta_desc: match lang {
+            Language::De => "Zeigt im Session-Widget den Gewinn oder Verlust seit Start der aktuellen Sitzung.",
+            Language::Fr => "Affiche les gains ou pertes depuis le début de la session actuelle.",
+            Language::En => "Displays net aUEC gain or loss since the start of the current session.",
+        }
+        .into(),
+        dash_widgets_heading: match lang {
+            Language::De => "LIVE-TELEMETRIE-WIDGETS",
+            Language::Fr => "WIDGETS TÉLÉMÉTRIE EN DIRECT",
+            Language::En => "LIVE TELEMETRY WIDGETS",
+        }
+        .into(),
+        dash_widgets_empty: match lang {
+            Language::De => "Keine Widgets aktiviert. Aktiviere Widgets unter Einstellungen → Dashboard & Widgets.",
+            Language::Fr => "Aucun widget activé. Activez-les dans Paramètres → Tableau de bord & Widgets.",
+            Language::En => "No widgets enabled. Enable widgets under Settings → Dashboard & Widgets.",
+        }
+        .into(),
     }
+}
+
+fn widget_meta(id: WidgetId, lang: Language) -> (&'static str, &'static str) {
+    match (id, lang) {
+        (WidgetId::Vitals, Language::De) => ("Vitalwerte", "HP, Sauerstoff, Hunger, Durst, Puls, Körpertemperatur & Intoxikation."),
+        (WidgetId::Vitals, Language::Fr) => ("Signes vitaux", "Santé, oxygène, faim, soif, pouls, température & intoxication."),
+        (WidgetId::Vitals, Language::En) => ("Vitals", "Health, oxygen, hunger, thirst, heart rate, body temp & intoxication."),
+
+        (WidgetId::Ship, Language::De) => ("Schiffsinformationen", "Hülle, Schilde (inkl. Quadranten), Treibstoff, Boost, Speed, Höhe & Systeme."),
+        (WidgetId::Ship, Language::Fr) => ("Infos vaisseau", "Coque, boucliers (quadrants), carburant, boost, vitesse, altitude & systèmes."),
+        (WidgetId::Ship, Language::En) => ("Ship Info", "Hull, shields (quadrants), fuel, boost, speed, altitude & flight systems."),
+
+        (WidgetId::Combat, Language::De) => ("Combat-Infos", "Raketen-/Trefferwarnung, Gegenmaßnahmen (Decoy/Noise), Waffen & Subsysteme."),
+        (WidgetId::Combat, Language::Fr) => ("Infos combat", "Alertes missiles/tirs, contre-mesures (Decoy/Noise), armes & sous-systèmes."),
+        (WidgetId::Combat, Language::En) => ("Combat Info", "Missile/hit warnings, countermeasures (Decoy/Noise), weapons & subsystems."),
+
+        (WidgetId::Quantum, Language::De) => ("Quantum & Navigation", "Quantum-Ziel, Spool/Kalibrierung, ETA-Countdown, Distanz & Standort."),
+        (WidgetId::Quantum, Language::Fr) => ("Quantum & Navigation", "Destination Quantum, spool/calibration, ETA, distance & position."),
+        (WidgetId::Quantum, Language::En) => ("Quantum & Navigation", "Quantum destination, spool/calibration, ETA countdown, distance & location."),
+
+        (WidgetId::Contract, Language::De) => ("Aktive Mission", "Verfolgter Vertrag, Auftraggeber, aktuelles Ziel, Fortschritt & Timer."),
+        (WidgetId::Contract, Language::Fr) => ("Mission active", "Contrat suivi, commanditaire, objectif actuel, progression & chrono."),
+        (WidgetId::Contract, Language::En) => ("Active Contract", "Tracked contract, giver, current objective, progress & expiry timer."),
+
+        (WidgetId::Performance, Language::De) => ("Server & Performance", "Client-FPS, Server-FPS, Hitches, Ping, Packet Loss, VRAM & Shard."),
+        (WidgetId::Performance, Language::Fr) => ("Serveur & Performances", "FPS client, FPS serveur, hitches, ping, perte de paquets, VRAM & shard."),
+        (WidgetId::Performance, Language::En) => ("Server & Performance", "Client FPS, server FPS, hitches, ping, packet loss, VRAM & shard."),
+
+        (WidgetId::Environment, Language::De) => ("Umgebung & Planet", "Außentemperatur, Atemluft, Strahlung, Schwerkraft, Druck & Kurs."),
+        (WidgetId::Environment, Language::Fr) => ("Environnement & Planète", "Température externe, air respirable, radiation, gravité, pression & cap."),
+        (WidgetId::Environment, Language::En) => ("Environment & Planet", "External temp, breathable air, radiation, gravity, pressure & heading."),
+
+        (WidgetId::Session, Language::De) => ("Session & Wirtschaft", "aUEC-Kontostand, optionales Session-Delta, CrimeStat & letzte Blueprints."),
+        (WidgetId::Session, Language::Fr) => ("Session & Économie", "Solde aUEC, delta de session optionnel, CrimeStat & derniers plans."),
+        (WidgetId::Session, Language::En) => ("Session & Economy", "aUEC balance, optional session delta, CrimeStat & recent blueprints."),
+    }
+}
+
+fn build_widget_config_items(config: &Config, lang: Language) -> ModelRc<WidgetConfigItem> {
+    let enabled = &config.widgets.enabled;
+    let mut items = Vec::with_capacity(WidgetId::ALL.len());
+    // First enabled widgets in their configured order
+    for (idx, &wid) in enabled.iter().enumerate() {
+        let (label, desc) = widget_meta(wid, lang);
+        items.push(WidgetConfigItem {
+            id: wid.to_id(),
+            label: label.into(),
+            description: desc.into(),
+            enabled: true,
+            can_move_up: idx > 0,
+            can_move_down: idx + 1 < enabled.len(),
+        });
+    }
+    // Then disabled widgets
+    for &wid in &WidgetId::ALL {
+        if !enabled.contains(&wid) {
+            let (label, desc) = widget_meta(wid, lang);
+            items.push(WidgetConfigItem {
+                id: wid.to_id(),
+                label: label.into(),
+                description: desc.into(),
+                enabled: false,
+                can_move_up: false,
+                can_move_down: false,
+            });
+        }
+    }
+    ModelRc::new(VecModel::from(items))
 }
 
 fn to_string_model(items: impl IntoIterator<Item = impl Into<SharedString>>) -> ModelRc<SharedString> {
@@ -1847,6 +1999,8 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         "–".to_string()
     };
     win.set_dash_status_extra(dash_extra.into());
+    win.set_widget_config_items(build_widget_config_items(&st.config, lang));
+    win.set_widgets_show_session_delta(st.config.widgets.show_session_auec_delta);
 }
 
 fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCache) {
@@ -2453,6 +2607,72 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         st.port_input = st.config.telemetry_port.to_string();
         st.error_msg = None;
     });
+    bind!(on_toggle_widget, |st, _w, id, enabled| {
+        if let Some(wid) = WidgetId::from_id(id) {
+            st.config.widgets.set_enabled(wid, enabled);
+        }
+    });
+    bind!(on_move_widget_up, |st, _w, id| {
+        if let Some(wid) = WidgetId::from_id(id) {
+            st.config.widgets.move_up(wid);
+        }
+    });
+    bind!(on_move_widget_down, |st, _w, id| {
+        if let Some(wid) = WidgetId::from_id(id) {
+            st.config.widgets.move_down(wid);
+        }
+    });
+    bind!(on_toggle_session_delta, |st, _w, v| {
+        st.config.widgets.show_session_auec_delta = v;
+    });
+    {
+        let st_rc = Rc::clone(&state);
+        win.on_open_config_file(move || {
+            let st = st_rc.borrow();
+            let path = st.write_path.clone();
+            if !path.exists() {
+                let mut cfg = st.config.clone();
+                cfg.setup_completed = true;
+                let _ = cfg.save(&path);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &path.to_string_lossy()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+            }
+        });
+    }
+    {
+        win.on_run_setup_wizard(move || {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--onboarding").spawn();
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_reload_config_now(move || {
+            request_config_reload();
+            let mut st = st_rc.borrow_mut();
+            st.config = Config::load(&resolve_config_path());
+            st.port_input = st.config.telemetry_port.to_string();
+            let msg = match st.active_language() {
+                Language::De => "Neu geladen",
+                Language::En => "Reloaded",
+                Language::Fr => "Rechargé",
+            };
+            st.status_msg = Some(msg.to_string());
+            if let Some(w) = weak.upgrade() {
+                sync_settings_ui(&w, &st, &icons_rc);
+            }
+        });
+    }
     {
         let weak = win.as_weak();
         win.on_cancel_clicked(move || {
@@ -2472,6 +2692,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                     Ok(()) => {
                         st.saved = true;
                         st.error_msg = None;
+                        request_config_reload();
                         let saved_text = match st.active_language() {
                             Language::De => "Gespeichert",
                             Language::En => "Saved",

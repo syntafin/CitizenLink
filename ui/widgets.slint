@@ -1,0 +1,823 @@
+import {
+    Theme,
+    Card,
+    SectionTitle,
+    MutedText,
+    VitalsWidgetData,
+    ShipWidgetData,
+    CombatWidgetData,
+    QuantumWidgetData,
+    ContractWidgetData,
+    PerfWidgetData,
+    EnvWidgetData,
+    SessionWidgetData,
+    WidgetTexts,
+} from "common.slint";
+
+component MetricBar inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> ratio;
+    in property <color> bar-color: Theme.accent;
+
+    spacing: 3px;
+
+    HorizontalLayout {
+        alignment: space-between;
+        Text {
+            text: root.label;
+            font-size: 11px;
+            color: Theme.text-secondary;
+        }
+        Text {
+            text: root.value-text;
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.text-primary;
+        }
+    }
+
+    Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: #171a1f;
+        clip: true;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            height: parent.height;
+            width: parent.width * max(0.0, min(1.0, root.ratio));
+            border-radius: 3px;
+            background: root.bar-color;
+        }
+    }
+}
+
+component MiniPill inherits Rectangle {
+    in property <string> label;
+    in property <color> pill-color: Theme.text-secondary;
+    in property <color> pill-bg: #1b1e23;
+    in property <color> pill-border: Theme.border-subtle;
+
+    height: 22px;
+    border-radius: 4px;
+    background: root.pill-bg;
+    border-width: 1px;
+    border-color: root.pill-border;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: 10px;
+            font-weight: 600;
+            color: root.pill-color;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component StatTile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: Theme.text-primary;
+
+    background: #1b1e23;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+
+        Text {
+            text: root.label;
+            font-size: 10px;
+            color: Theme.text-muted;
+            overflow: elide;
+        }
+        Text {
+            text: root.value;
+            font-size: 13px;
+            font-weight: 700;
+            color: root.value-color;
+            overflow: elide;
+        }
+    }
+}
+
+// 1. Vitalwerte-Widget
+export component VitalsWidget inherits Card {
+    in property <VitalsWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        SectionTitle { text: root.wt.vitals-title; }
+        if root.data.has-data : MiniPill {
+            label: root.data.vital-state-text;
+            pill-color: root.data.is-downed ? Theme.status-err : Theme.status-ok;
+            pill-bg: root.data.is-downed ? #3a1d22 : #1a3326;
+            pill-border: root.data.is-downed ? Theme.status-err : Theme.status-ok;
+        }
+    }
+
+    if !root.data.has-data : MutedText { text: root.wt.no-telemetry; }
+
+    if root.data.has-data : VerticalLayout {
+        spacing: 8px;
+
+        MetricBar {
+            label: root.wt.vitals-hp;
+            value-text: root.data.health-text;
+            ratio: root.data.health-ratio;
+            bar-color: root.data.health-ratio <= 0.25 ? Theme.status-err
+                : (root.data.health-ratio <= 0.5 ? Theme.status-warn : Theme.status-ok);
+        }
+
+        MetricBar {
+            label: root.wt.vitals-o2;
+            value-text: root.data.oxygen-text;
+            ratio: root.data.oxygen-ratio;
+            bar-color: root.data.oxygen-ratio <= 0.2 ? Theme.status-err : Theme.accent;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.vitals-hunger;
+                value-text: root.data.hunger-text;
+                ratio: root.data.hunger-ratio;
+                bar-color: root.data.hunger-ratio <= 0.2 ? Theme.status-warn : #88c999;
+            }
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.vitals-thirst;
+                value-text: root.data.thirst-text;
+                ratio: root.data.thirst-ratio;
+                bar-color: root.data.thirst-ratio <= 0.2 ? Theme.status-warn : #58b4e8;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+
+            if root.data.heart-rate-text != "" : MiniPill {
+                label: root.wt.vitals-hr + " " + root.data.heart-rate-text;
+            }
+            if root.data.body-temp-text != "" : MiniPill {
+                label: root.wt.vitals-temp + " " + root.data.body-temp-text;
+            }
+            if !root.data.breathable : MiniPill {
+                label: root.wt.vitals-no-air;
+                pill-color: Theme.status-warn;
+                pill-bg: #33291a;
+                pill-border: Theme.status-warn;
+            }
+            if root.data.intox-level > 0 : MiniPill {
+                label: root.data.intox-text;
+                pill-color: root.data.intox-level >= 3 ? Theme.status-err : Theme.status-warn;
+                pill-bg: root.data.intox-level >= 3 ? #3a1d22 : #33291a;
+                pill-border: root.data.intox-level >= 3 ? Theme.status-err : Theme.status-warn;
+            }
+        }
+    }
+}
+
+// 2. Schiffsinformationen-Widget
+export component ShipWidget inherits Card {
+    in property <ShipWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            SectionTitle {
+                text: root.data.has-data ? root.data.name : root.wt.ship-title;
+                overflow: elide;
+            }
+            if root.data.has-data && root.data.manufacturer != "" : Text {
+                text: root.data.manufacturer;
+                font-size: 11px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+
+        if root.data.has-data && root.data.master-mode != "" : MiniPill {
+            label: root.data.master-mode;
+            pill-color: Theme.accent;
+            pill-bg: Theme.accent-bg;
+            pill-border: Theme.accent;
+        }
+    }
+
+    if !root.data.has-data : MutedText { text: root.wt.no-ship; }
+
+    if root.data.has-data : VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.ship-hull;
+                value-text: root.data.hull-text;
+                ratio: root.data.hull-ratio;
+                bar-color: root.data.hull-ratio <= 0.3 ? Theme.status-err
+                    : (root.data.hull-ratio <= 0.6 ? Theme.status-warn : Theme.status-ok);
+            }
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.ship-shields;
+                value-text: root.data.shield-text;
+                ratio: root.data.shield-ratio;
+                bar-color: root.data.shield-ratio <= 0.15 ? Theme.status-err : Theme.accent;
+            }
+        }
+
+        // Shield faces (2 = F/B, 4 = F/B/L/R)
+        if root.data.shield-face-count >= 2 : HorizontalLayout {
+            spacing: 6px;
+            MiniPill {
+                horizontal-stretch: 1;
+                label: "F " + Math.round(root.data.shield-f0 * 100) + "%";
+                pill-color: root.data.shield-f0 <= 0.2 ? Theme.status-err : Theme.accent;
+            }
+            MiniPill {
+                horizontal-stretch: 1;
+                label: "B " + Math.round(root.data.shield-f1 * 100) + "%";
+                pill-color: root.data.shield-f1 <= 0.2 ? Theme.status-err : Theme.accent;
+            }
+            if root.data.shield-face-count >= 4 : MiniPill {
+                horizontal-stretch: 1;
+                label: "L " + Math.round(root.data.shield-f2 * 100) + "%";
+                pill-color: root.data.shield-f2 <= 0.2 ? Theme.status-err : Theme.accent;
+            }
+            if root.data.shield-face-count >= 4 : MiniPill {
+                horizontal-stretch: 1;
+                label: "R " + Math.round(root.data.shield-f3 * 100) + "%";
+                pill-color: root.data.shield-f3 <= 0.2 ? Theme.status-err : Theme.accent;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.ship-h2;
+                value-text: root.data.hydrogen-text;
+                ratio: root.data.hydrogen-ratio;
+                bar-color: root.data.hydrogen-ratio <= 0.15 ? Theme.status-warn : #67c4a7;
+            }
+            if root.data.has-quantum-fuel : MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.ship-qt-fuel;
+                value-text: root.data.quantum-fuel-text;
+                ratio: root.data.quantum-fuel-ratio;
+                bar-color: #9e8cff;
+            }
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.ship-boost;
+                value-text: root.data.boost-text;
+                ratio: root.data.boost-ratio;
+                bar-color: root.data.boost-critical ? Theme.status-err : Theme.status-warn;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.ship-speed;
+                value: root.data.speed-text;
+            }
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.ship-alt;
+                value: root.data.altitude-text;
+            }
+            if root.data.g-force-text != "" : StatTile {
+                horizontal-stretch: 1;
+                label: "G-Force";
+                value: root.data.g-force-text;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+
+            if root.data.gear-text != "" : MiniPill { label: root.data.gear-text; }
+            if root.data.vtol-text != "" : MiniPill { label: root.data.vtol-text; }
+            if root.data.doors-text != "" : MiniPill { label: root.data.doors-text; }
+            if root.data.coupled-text != "" : MiniPill { label: root.data.coupled-text; }
+            if root.data.cruise-active : MiniPill {
+                label: "CRUISE";
+                pill-color: Theme.status-ok;
+                pill-bg: #1a3326;
+                pill-border: Theme.status-ok;
+            }
+        }
+    }
+}
+
+// 3. Combat-Infos-Widget
+export component CombatWidget inherits Card {
+    in property <CombatWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        SectionTitle { text: root.wt.combat-title; }
+
+        HorizontalLayout {
+            spacing: 6px;
+            if root.data.has-data && root.data.crime-stat > 0 : MiniPill {
+                label: "CS " + root.data.crime-stat;
+                pill-color: Theme.status-err;
+                pill-bg: #3a1d22;
+                pill-border: Theme.status-err;
+            }
+            if root.data.has-data && root.data.armistice : MiniPill {
+                label: root.wt.combat-armistice;
+                pill-color: Theme.status-ok;
+                pill-bg: #1a3326;
+                pill-border: Theme.status-ok;
+            }
+        }
+    }
+
+    if !root.data.has-data : MutedText { text: root.wt.no-telemetry; }
+
+    if root.data.has-data : VerticalLayout {
+        spacing: 8px;
+
+        // Threat Banner
+        if root.data.missile-warning || root.data.under-fire || root.data.prox-warning : Rectangle {
+            background: (root.data.missile-warning || root.data.under-fire) ? #3a1d22 : #33291a;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: (root.data.missile-warning || root.data.under-fire) ? Theme.status-err : Theme.status-warn;
+
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                alignment: start;
+
+                if root.data.missile-warning : Text {
+                    text: root.wt.combat-misl-alert;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.status-err;
+                }
+                if root.data.under-fire : Text {
+                    text: root.wt.combat-hit-alert;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.status-err;
+                }
+                if root.data.prox-warning && !root.data.missile-warning && !root.data.under-fire : Text {
+                    text: root.wt.combat-prox-alert;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.status-warn;
+                }
+            }
+        }
+
+        // Countermeasures & Preset
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.combat-decoys;
+                value: root.data.decoy-count;
+                value-color: root.data.decoy-count == 0 ? Theme.text-muted : Theme.text-primary;
+            }
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.combat-noise;
+                value: root.data.noise-count;
+                value-color: root.data.noise-count == 0 ? Theme.text-muted : Theme.text-primary;
+            }
+            StatTile {
+                horizontal-stretch: 2;
+                label: root.wt.combat-preset;
+                value: root.data.preset-name != "" ? root.data.preset-name : (root.data.operator-mode != "" ? root.data.operator-mode : "—");
+            }
+        }
+
+        // Subsystem Warning Lamps
+        if root.data.warn-pwr || root.data.warn-wpn || root.data.warn-thr || root.data.warn-shld || root.data.warn-cool : HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+            if root.data.warn-pwr : MiniPill { label: "PWR"; pill-color: Theme.status-err; pill-bg: #3a1d22; pill-border: Theme.status-err; }
+            if root.data.warn-wpn : MiniPill { label: "WPN"; pill-color: Theme.status-warn; pill-bg: #33291a; pill-border: Theme.status-warn; }
+            if root.data.warn-thr : MiniPill { label: "THR"; pill-color: Theme.status-warn; pill-bg: #33291a; pill-border: Theme.status-warn; }
+            if root.data.warn-shld : MiniPill { label: "SHLD"; pill-color: Theme.status-err; pill-bg: #3a1d22; pill-border: Theme.status-err; }
+            if root.data.warn-cool : MiniPill { label: "COOL"; pill-color: Theme.status-warn; pill-bg: #33291a; pill-border: Theme.status-warn; }
+        }
+
+        // Weapons list (max 4 shown cleanly)
+        if root.data.weapons.length > 0 : VerticalLayout {
+            spacing: 4px;
+            for w in root.data.weapons : HorizontalLayout {
+                spacing: 6px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 4px;
+                        y: (parent.height - self.height) / 2;
+                        background: w.ready ? Theme.status-ok : (w.powered ? Theme.status-warn : Theme.text-muted);
+                    }
+                    Text {
+                        text: w.name;
+                        font-size: 11px;
+                        color: w.in-preset ? Theme.text-primary : Theme.text-muted;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+
+        if root.data.weapons.length == 0 && !root.data.missile-warning && !root.data.under-fire : MutedText {
+            text: root.wt.combat-all-clear;
+        }
+    }
+}
+
+// 4. Quantum & Navigation-Widget
+export component QuantumWidget inherits Card {
+    in property <QuantumWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        SectionTitle { text: root.wt.quantum-title; }
+        if root.data.has-data && root.data.qt-state-text != "" : MiniPill {
+            label: root.data.qt-state-text;
+            pill-color: root.data.qt-active ? Theme.accent : Theme.text-secondary;
+            pill-bg: root.data.qt-active ? Theme.accent-bg : #1b1e23;
+            pill-border: root.data.qt-active ? Theme.accent : Theme.border-subtle;
+        }
+    }
+
+    if !root.data.has-data : MutedText { text: root.wt.no-telemetry; }
+
+    if root.data.has-data : VerticalLayout {
+        spacing: 8px;
+
+        if root.data.destination != "" : StatTile {
+            label: root.wt.quantum-dest;
+            value: root.data.destination;
+            value-color: Theme.accent;
+        }
+
+        if root.data.eta-text != "" || root.data.distance-text != "" : HorizontalLayout {
+            spacing: 8px;
+            if root.data.eta-text != "" : StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.quantum-eta;
+                value: root.data.eta-text;
+            }
+            if root.data.distance-text != "" : StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.quantum-dist;
+                value: root.data.distance-text;
+            }
+        }
+
+        if root.data.spool-ratio > 0.0 || root.data.calib-ratio > 0.0 : HorizontalLayout {
+            spacing: 10px;
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.quantum-spool;
+                value-text: Math.round(root.data.spool-ratio * 100) + "%";
+                ratio: root.data.spool-ratio;
+                bar-color: Theme.accent;
+            }
+            MetricBar {
+                horizontal-stretch: 1;
+                label: root.wt.quantum-calib;
+                value-text: Math.round(root.data.calib-ratio * 100) + "%";
+                ratio: root.data.calib-ratio;
+                bar-color: #9e8cff;
+            }
+        }
+
+        if root.data.location-path != "" : VerticalLayout {
+            spacing: 2px;
+            Text { text: root.wt.quantum-loc; font-size: 10px; color: Theme.text-muted; }
+            Text { text: root.data.location-path; font-size: 12px; color: Theme.text-primary; overflow: elide; }
+            if root.data.jurisdiction != "" : Text {
+                text: root.data.jurisdiction;
+                font-size: 11px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// 5. Aktive Mission / Contract-Widget
+export component ContractWidget inherits Card {
+    in property <ContractWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        SectionTitle { text: root.wt.contract-title; }
+        if root.data.has-data && root.data.expiry-text != "" : MiniPill {
+            label: root.data.expiry-text;
+            pill-color: Theme.status-warn;
+            pill-bg: #33291a;
+            pill-border: Theme.status-warn;
+        }
+    }
+
+    if !root.data.has-data : MutedText { text: root.wt.no-contract; }
+
+    if root.data.has-data : VerticalLayout {
+        spacing: 8px;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.data.title;
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+            if root.data.giver != "" : Text {
+                text: root.data.giver;
+                font-size: 11px;
+                color: Theme.text-muted;
+            }
+        }
+
+        if root.data.objective != "" : Rectangle {
+            background: #1b1e23;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                Text { text: root.wt.contract-objective; font-size: 10px; color: Theme.text-muted; }
+                Text { text: root.data.objective; font-size: 12px; color: Theme.text-primary; wrap: word-wrap; }
+            }
+        }
+
+        if root.data.progress-text != "" : MetricBar {
+            label: root.wt.contract-progress;
+            value-text: root.data.progress-text;
+            ratio: root.data.progress-ratio;
+            bar-color: Theme.status-ok;
+        }
+    }
+}
+
+// 6. Server & Performance-Widget
+export component PerformanceWidget inherits Card {
+    in property <PerfWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        SectionTitle { text: root.wt.perf-title; }
+        if root.data.has-data && root.data.shard-text != "" : MiniPill {
+            label: root.data.shard-text;
+        }
+    }
+
+    if !root.data.has-data : MutedText { text: root.wt.no-telemetry; }
+
+    if root.data.has-data : VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.perf-client-fps;
+                value: root.data.client-fps-text;
+                value-color: root.data.client-fps-level == 1 ? Theme.status-ok
+                    : (root.data.client-fps-level == 2 ? Theme.status-warn : Theme.status-err);
+            }
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.perf-server-fps;
+                value: root.data.server-fps-text;
+                value-color: root.data.server-fps-level == 1 ? Theme.status-ok
+                    : (root.data.server-fps-level == 2 ? Theme.status-warn : Theme.status-err);
+            }
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.perf-ping;
+                value: root.data.ping-text;
+            }
+        }
+
+        if root.data.has-vram : MetricBar {
+            label: root.wt.perf-vram;
+            value-text: root.data.vram-text;
+            ratio: root.data.vram-ratio;
+            bar-color: root.data.vram-ratio >= 0.9 ? Theme.status-err
+                : (root.data.vram-ratio >= 0.75 ? Theme.status-warn : Theme.accent);
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            if root.data.frame-time-text != "" : MiniPill { label: root.data.frame-time-text; }
+            if root.data.packet-loss-text != "" : MiniPill { label: root.data.packet-loss-text; }
+            if root.data.server-hitches-text != "" : MiniPill { label: root.data.server-hitches-text; }
+        }
+    }
+}
+
+// 7. Umgebung & Planet-Widget
+export component EnvironmentWidget inherits Card {
+    in property <EnvWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        SectionTitle { text: root.wt.env-title; }
+        if root.data.has-data : MiniPill {
+            label: root.data.breathable ? root.wt.env-breathable : root.wt.env-helmet;
+            pill-color: root.data.breathable ? Theme.status-ok : Theme.status-warn;
+            pill-bg: root.data.breathable ? #1a3326 : #33291a;
+            pill-border: root.data.breathable ? Theme.status-ok : Theme.status-warn;
+        }
+    }
+
+    if !root.data.has-data : MutedText { text: root.wt.no-telemetry; }
+
+    if root.data.has-data : VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.env-temp;
+                value: root.data.ext-temp-text;
+                value-color: root.data.ext-temp-extreme ? Theme.status-warn : Theme.text-primary;
+            }
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.env-grav;
+                value: root.data.gravity-text;
+            }
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.env-pressure;
+                value: root.data.pressure-text;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.env-rad;
+                value: root.data.radiation-text;
+                value-color: root.data.radiation-high ? Theme.status-err : Theme.text-primary;
+            }
+            if root.data.heading-text != "" : StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.env-heading;
+                value: root.data.heading-text;
+            }
+        }
+    }
+}
+
+// 8. Session & Wirtschaft-Widget
+export component SessionWidget inherits Card {
+    in property <SessionWidgetData> data;
+    in property <WidgetTexts> wt;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 8px;
+
+        SectionTitle { text: root.wt.session-title; }
+        if root.data.crime-stat > 0 : MiniPill {
+            label: "CS " + root.data.crime-stat;
+            pill-color: Theme.status-err;
+            pill-bg: #3a1d22;
+            pill-border: Theme.status-err;
+        }
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.session-balance;
+                value: root.data.has-balance ? root.data.balance-text : "—";
+                value-color: Theme.accent;
+            }
+            if root.data.show-delta : StatTile {
+                horizontal-stretch: 1;
+                label: root.wt.session-delta;
+                value: root.data.has-delta ? root.data.delta-text : "±0 aUEC";
+                value-color: root.data.delta-positive ? Theme.status-ok
+                    : (root.data.delta-negative ? Theme.status-err : Theme.text-secondary);
+            }
+        }
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: root.wt.session-recent-bp;
+                font-size: 10px;
+                color: Theme.text-muted;
+            }
+            if root.data.recent-bp-count == 0 : MutedText {
+                text: root.wt.session-no-bp;
+            }
+            if root.data.recent-bp-1 != "" : Text {
+                text: "• " + root.data.recent-bp-1;
+                font-size: 11px;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            if root.data.recent-bp-2 != "" : Text {
+                text: "• " + root.data.recent-bp-2;
+                font-size: 11px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+            if root.data.recent-bp-3 != "" : Text {
+                text: "• " + root.data.recent-bp-3;
+                font-size: 11px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component WidgetSlot inherits VerticalLayout {
+    in property <int> widget-id: -1;
+    in property <WidgetTexts> wt;
+    in property <VitalsWidgetData> vitals;
+    in property <ShipWidgetData> ship;
+    in property <CombatWidgetData> combat;
+    in property <QuantumWidgetData> quantum;
+    in property <ContractWidgetData> contract;
+    in property <PerfWidgetData> perf;
+    in property <EnvWidgetData> env;
+    in property <SessionWidgetData> session;
+
+    if root.widget-id == 0 : VitalsWidget { data: root.vitals; wt: root.wt; }
+    if root.widget-id == 1 : ShipWidget { data: root.ship; wt: root.wt; }
+    if root.widget-id == 2 : CombatWidget { data: root.combat; wt: root.wt; }
+    if root.widget-id == 3 : QuantumWidget { data: root.quantum; wt: root.wt; }
+    if root.widget-id == 4 : ContractWidget { data: root.contract; wt: root.wt; }
+    if root.widget-id == 5 : PerformanceWidget { data: root.perf; wt: root.wt; }
+    if root.widget-id == 6 : EnvironmentWidget { data: root.env; wt: root.wt; }
+    if root.widget-id == 7 : SessionWidget { data: root.session; wt: root.wt; }
+}
