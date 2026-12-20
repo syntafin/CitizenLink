@@ -414,6 +414,54 @@ pub fn take_config_reload_request() -> bool {
     take_flag_file("reload_config")
 }
 
+pub fn current_unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+pub fn write_shutdown_all_signal() {
+    let path = appdata_flag_path("shutdown_all");
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let _ = fs::write(path, current_unix_ms().to_string());
+}
+
+pub fn clear_shutdown_all_signal() {
+    let _ = take_flag_file("shutdown_all");
+}
+
+pub fn is_shutdown_all_requested_since(process_started_ms: u128) -> bool {
+    let path = appdata_flag_path("shutdown_all");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(signal_ms) = raw.trim().parse::<u128>() else {
+        return false;
+    };
+    signal_ms >= process_started_ms
+}
+
+pub fn request_app_restart() {
+    write_flag_file("restart_app");
+}
+
+pub fn take_app_restart_request() -> bool {
+    take_flag_file("restart_app")
+}
+
+pub fn is_app_restart_pending() -> bool {
+    appdata_flag_path("restart_app").exists()
+}
+
+pub fn clear_app_restart_request() {
+    let _ = take_flag_file("restart_app");
+}
+
 pub fn legacy_appdata_dir() -> Option<PathBuf> {
     env::var_os("APPDATA")
         .filter(|dir| !dir.is_empty())

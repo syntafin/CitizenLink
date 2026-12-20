@@ -6,8 +6,10 @@ use crate::blueprints::{
     self, BlueprintEndpoint, BlueprintEndpointKind, BlueprintEvent, BlueprintHistoryStore,
 };
 use crate::config::{
-    discover_sc_base_dirs, is_presence_paused, request_config_reload, resolve_config_path,
-    resolve_writable_config_path, set_presence_paused, Config, UnknownVehicleMode, WidgetId,
+    current_unix_ms, discover_sc_base_dirs, is_app_restart_pending, is_presence_paused,
+    is_shutdown_all_requested_since, request_app_restart, request_config_reload,
+    resolve_config_path, resolve_writable_config_path, set_presence_paused,
+    take_app_restart_request, write_shutdown_all_signal, Config, UnknownVehicleMode, WidgetId,
 };
 use crate::i18n::{Language, Strings};
 use crate::layout::{
@@ -25,6 +27,7 @@ use crate::telemetry::{
     OperatorMode, QuantumState, TelemetryClient, TelemetryConnectionState, TelemetryTestOutcome,
 };
 use crate::telemetry_setup::{self, TelemetrySetupStatus};
+use crate::updater::{self, UpdateResult};
 use crate::wizard;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode as SlintTimerMode, VecModel};
 use std::cell::RefCell;
@@ -148,6 +151,10 @@ struct SettingsState {
     // Dashboard Live-Log-Fallback
     log_watcher: LogWatcher,
     log_state: PresenceState,
+
+    // Updates
+    checking_update: Arc<Mutex<bool>>,
+    update_status: Arc<Mutex<Option<(String, i32)>>>,
 }
 
 impl SettingsState {
@@ -223,7 +230,60 @@ impl SettingsState {
             bp_refresh_tick: 0,
             log_watcher,
             log_state,
+            checking_update: Arc::new(Mutex::new(false)),
+            update_status: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn trigger_update_check(&mut self) {
+        if let Ok(mut busy) = self.checking_update.lock() {
+            if *busy {
+                return;
+            }
+            *busy = true;
+        }
+        if let Ok(mut st) = self.update_status.lock() {
+            *st = None;
+        }
+        let lang = self.active_language();
+        let busy_flag = Arc::clone(&self.checking_update);
+        let status_slot = Arc::clone(&self.update_status);
+
+        thread::spawn(move || {
+            let tr = lang.strings();
+            match updater::check_and_update() {
+                Ok(UpdateResult::UpToDate(v)) => {
+                    if let Ok(mut st) = status_slot.lock() {
+                        *st = Some((tr.update_up_to_date(&v), 1));
+                    }
+                    if let Ok(mut busy) = busy_flag.lock() {
+                        *busy = false;
+                    }
+                }
+                Ok(UpdateResult::Updated { from, to }) => {
+                    if let Ok(mut st) = status_slot.lock() {
+                        *st = Some((tr.update_installed(&from, &to, lang), 1));
+                    }
+                    request_app_restart();
+                    // Falls die Optionen ohne laufendes Tray gestartet wurden, nach kurzer Wartezeit selbst neu starten.
+                    thread::sleep(Duration::from_millis(1800));
+                    if is_app_restart_pending() {
+                        let _ = take_app_restart_request();
+                        write_shutdown_all_signal();
+                        thread::sleep(Duration::from_millis(400));
+                        updater::restart_self();
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut st) = status_slot.lock() {
+                        *st = Some((err, 2));
+                    }
+                    if let Ok(mut busy) = busy_flag.lock() {
+                        *busy = false;
+                    }
+                }
+            }
+        });
     }
 
     fn active_language(&self) -> Language {
@@ -688,6 +748,13 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         autostart_desc: tr.settings_autostart_desc.into(),
         about_title: about_title.into(),
         about_license: about_license.into(),
+        update_check_btn: tr.tray_check_updates.into(),
+        update_checking_btn: match lang {
+            Language::De => "Suche nach Updates...",
+            Language::Fr => "Recherche en cours...",
+            Language::En => "Checking for updates...",
+        }
+        .into(),
         step1_label: tr.onboarding_step1.into(),
         step2_label: tr.onboarding_step2.into(),
         step3_label: tr.onboarding_step3.into(),
@@ -1790,6 +1857,17 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
     win.set_sc_dirs(to_string_model(st.config.sc_base_dirs.iter().map(String::as_str)));
     win.set_require_running_process(st.config.require_running_process);
     win.set_autostart_enabled(st.autostart_enabled);
+    let is_checking_update = st.checking_update.lock().map(|g| *g).unwrap_or(false);
+    win.set_is_checking_update(is_checking_update);
+    if let Ok(guard) = st.update_status.lock() {
+        if let Some((ref msg, level)) = *guard {
+            win.set_update_status_text(msg.as_str().into());
+            win.set_update_status_level(level);
+        } else {
+            win.set_update_status_text("".into());
+            win.set_update_status_level(0);
+        }
+    }
 
     // Dashboard Live-Status
     let live_snap = if st.config.use_telemetry {
@@ -2073,6 +2151,7 @@ pub fn run_settings_window() -> bool {
 
 /// Öffnet das Einstellungsfenster direkt auf einem bestimmten Tab.
 pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
+    let process_started_ms = current_unix_ms();
     let read_path = resolve_config_path();
     let write_path = resolve_writable_config_path();
     let config = Config::load(&read_path);
@@ -2673,6 +2752,9 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             }
         });
     }
+    bind!(on_check_for_updates, |st, _w| {
+        st.trigger_update_check();
+    });
     {
         let weak = win.as_weak();
         win.on_cancel_clicked(move || {
@@ -2718,6 +2800,12 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
+            if is_shutdown_all_requested_since(process_started_ms) {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                }
+                return;
+            }
             if let Some(w) = weak.upgrade() {
                 {
                     let mut st_mut = st_rc.borrow_mut();
@@ -2744,6 +2832,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
 
 /// Öffnet den integrierten 3-Schritt-Onboarding-Assistenten. Gibt `true` zurück, wenn abgeschlossen.
 pub fn run_onboarding_window() -> bool {
+    let process_started_ms = current_unix_ms();
     let read_path = resolve_config_path();
     let write_path = resolve_writable_config_path();
     let config = Config::load(&read_path);
@@ -2853,6 +2942,12 @@ pub fn run_onboarding_window() -> bool {
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
+            if is_shutdown_all_requested_since(process_started_ms) {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                }
+                return;
+            }
             if let Some(w) = weak.upgrade() {
                 let st = st_rc.borrow();
                 sync_onboarding_ui(&w, &st, &icons_rc);

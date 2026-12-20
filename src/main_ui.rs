@@ -1,6 +1,7 @@
 use crate::blueprints::{BlueprintEvent, BlueprintHistoryStore};
 use crate::config::{
-    clear_main_window_close_request, is_presence_paused, resolve_config_path, set_presence_paused,
+    clear_main_window_close_request, current_unix_ms, is_presence_paused,
+    is_shutdown_all_requested_since, resolve_config_path, set_presence_paused,
     take_main_window_close_request, Config, WidgetId,
 };
 use crate::i18n::Language;
@@ -999,6 +1000,7 @@ fn sync_main_window(win: &MainWindow, st: &MainAppState, icons: &IconCache) {
 }
 
 pub fn run_main_window(initial_tab: i32) {
+    let process_started_ms = current_unix_ms();
     clear_main_window_close_request();
 
     let Ok(win) = MainWindow::new() else {
@@ -1069,7 +1071,9 @@ pub fn run_main_window(initial_tab: i32) {
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
-            if take_main_window_close_request() {
+            if take_main_window_close_request()
+                || is_shutdown_all_requested_since(process_started_ms)
+            {
                 if let Some(w) = weak.upgrade() {
                     let _ = w.hide();
                 }

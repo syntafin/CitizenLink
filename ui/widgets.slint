@@ -20,14 +20,18 @@ component MetricBar inherits VerticalLayout {
     in property <float> ratio;
     in property <color> bar-color: Theme.accent;
 
+    preferred-width: 0px;
+    min-width: 0px;
     spacing: 3px;
 
     HorizontalLayout {
-        alignment: space-between;
+        spacing: 6px;
         Text {
+            horizontal-stretch: 1;
             text: root.label;
             font-size: 11px;
             color: Theme.text-secondary;
+            overflow: elide;
         }
         Text {
             text: root.value-text;
@@ -86,6 +90,8 @@ component StatTile inherits Rectangle {
     in property <string> value;
     in property <color> value-color: Theme.text-primary;
 
+    preferred-width: 0px;
+    min-width: 0px;
     background: #1b1e23;
     border-radius: 6px;
     border-width: 1px;
@@ -120,10 +126,14 @@ export component VitalsWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
-        SectionTitle { text: root.wt.vitals-title; }
+        SectionTitle {
+            horizontal-stretch: 1;
+            text: root.wt.vitals-title;
+            overflow: elide;
+            vertical-alignment: center;
+        }
         if root.data.has-data : MiniPill {
             label: root.data.vital-state-text;
             pill-color: root.data.is-downed ? Theme.status-err : Theme.status-ok;
@@ -202,11 +212,12 @@ export component ShipWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
         VerticalLayout {
             horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 0px;
             spacing: 1px;
             SectionTitle {
                 text: root.data.has-data ? root.data.name : root.wt.ship-title;
@@ -345,10 +356,14 @@ export component CombatWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
-        SectionTitle { text: root.wt.combat-title; }
+        SectionTitle {
+            horizontal-stretch: 1;
+            text: root.wt.combat-title;
+            overflow: elide;
+            vertical-alignment: center;
+        }
 
         HorizontalLayout {
             spacing: 6px;
@@ -478,10 +493,14 @@ export component QuantumWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
-        SectionTitle { text: root.wt.quantum-title; }
+        SectionTitle {
+            horizontal-stretch: 1;
+            text: root.wt.quantum-title;
+            overflow: elide;
+            vertical-alignment: center;
+        }
         if root.data.has-data && root.data.qt-state-text != "" : MiniPill {
             label: root.data.qt-state-text;
             pill-color: root.data.qt-active ? Theme.accent : Theme.text-secondary;
@@ -553,10 +572,14 @@ export component ContractWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
-        SectionTitle { text: root.wt.contract-title; }
+        SectionTitle {
+            horizontal-stretch: 1;
+            text: root.wt.contract-title;
+            overflow: elide;
+            vertical-alignment: center;
+        }
         if root.data.has-data && root.data.expiry-text != "" : MiniPill {
             label: root.data.expiry-text;
             pill-color: Theme.status-warn;
@@ -615,10 +638,14 @@ export component PerformanceWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
-        SectionTitle { text: root.wt.perf-title; }
+        SectionTitle {
+            horizontal-stretch: 1;
+            text: root.wt.perf-title;
+            overflow: elide;
+            vertical-alignment: center;
+        }
         if root.data.has-data && root.data.shard-text != "" : MiniPill {
             label: root.data.shard-text;
         }
@@ -676,10 +703,14 @@ export component EnvironmentWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
-        SectionTitle { text: root.wt.env-title; }
+        SectionTitle {
+            horizontal-stretch: 1;
+            text: root.wt.env-title;
+            overflow: elide;
+            vertical-alignment: center;
+        }
         if root.data.has-data : MiniPill {
             label: root.data.breathable ? root.wt.env-breathable : root.wt.env-helmet;
             pill-color: root.data.breathable ? Theme.status-ok : Theme.status-warn;
@@ -736,10 +767,14 @@ export component SessionWidget inherits Card {
     in property <WidgetTexts> wt;
 
     HorizontalLayout {
-        alignment: space-between;
         spacing: 8px;
 
-        SectionTitle { text: root.wt.session-title; }
+        SectionTitle {
+            horizontal-stretch: 1;
+            text: root.wt.session-title;
+            overflow: elide;
+            vertical-alignment: center;
+        }
         if root.data.crime-stat > 0 : MiniPill {
             label: "CS " + root.data.crime-stat;
             pill-color: Theme.status-err;
@@ -812,12 +847,12 @@ export component WidgetSlot inherits VerticalLayout {
     in property <EnvWidgetData> env;
     in property <SessionWidgetData> session;
 
-    if root.widget-id == 0 : VitalsWidget { data: root.vitals; wt: root.wt; }
-    if root.widget-id == 1 : ShipWidget { data: root.ship; wt: root.wt; }
-    if root.widget-id == 2 : CombatWidget { data: root.combat; wt: root.wt; }
-    if root.widget-id == 3 : QuantumWidget { data: root.quantum; wt: root.wt; }
-    if root.widget-id == 4 : ContractWidget { data: root.contract; wt: root.wt; }
-    if root.widget-id == 5 : PerformanceWidget { data: root.perf; wt: root.wt; }
-    if root.widget-id == 6 : EnvironmentWidget { data: root.env; wt: root.wt; }
-    if root.widget-id == 7 : SessionWidget { data: root.session; wt: root.wt; }
+    if root.widget-id == 0 : VitalsWidget { vertical-stretch: 1; data: root.vitals; wt: root.wt; }
+    if root.widget-id == 1 : ShipWidget { vertical-stretch: 1; data: root.ship; wt: root.wt; }
+    if root.widget-id == 2 : CombatWidget { vertical-stretch: 1; data: root.combat; wt: root.wt; }
+    if root.widget-id == 3 : QuantumWidget { vertical-stretch: 1; data: root.quantum; wt: root.wt; }
+    if root.widget-id == 4 : ContractWidget { vertical-stretch: 1; data: root.contract; wt: root.wt; }
+    if root.widget-id == 5 : PerformanceWidget { vertical-stretch: 1; data: root.perf; wt: root.wt; }
+    if root.widget-id == 6 : EnvironmentWidget { vertical-stretch: 1; data: root.env; wt: root.wt; }
+    if root.widget-id == 7 : SessionWidget { vertical-stretch: 1; data: root.session; wt: root.wt; }
 }

@@ -398,6 +398,8 @@ export struct UiTexts {
     autostart-desc: string,
     about-title: string,
     about-license: string,
+    update-check-btn: string,
+    update-checking-btn: string,
 
     // Onboarding
     step1-label: string,
@@ -500,6 +502,7 @@ export component Card inherits Rectangle {
     VerticalLayout {
         padding: 16px;
         spacing: 12px;
+        alignment: start;
         @children
     }
 }

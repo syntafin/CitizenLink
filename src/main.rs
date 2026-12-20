@@ -24,7 +24,7 @@ use crate::blueprints::{parse_blueprint_line, BlueprintEvent, BlueprintHistorySt
 use crate::config::{resolve_config_path, Config};
 use crate::discord::DiscordClient;
 use crate::i18n::Language;
-use crate::log_watcher::{is_star_citizen_running, LogWatcher};
+use crate::log_watcher::{find_star_citizen_process, LogWatcher, StarCitizenProcess};
 use crate::parser::apply_log_line;
 use crate::state::PresenceState;
 use crate::telemetry::{TelemetryClient, TelemetryConnectionState};
@@ -86,7 +86,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
         let mut downed_trigger = DownedTrigger::default();
 
         let mut last_process_check = Instant::now() - Duration::from_secs(10);
-        let mut game_running = true;
+        let mut active_process: Option<StarCitizenProcess> = None;
         let mut was_active = true;
 
         // Hintergrund-Updatecheck (5s nach Start, dann alle 6h)
@@ -99,11 +99,16 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 let _ = proxy.send_event(AppEvent::TelemetryStateChanged(cur_tel_state));
             }
 
+            if config::take_app_restart_request() {
+                let _ = proxy.send_event(AppEvent::RestartApp);
+                break;
+            }
+
             if last_update_check.elapsed() >= AUTO_UPDATE_INTERVAL {
                 last_update_check = Instant::now();
                 if let Ok(UpdateResult::Updated { .. }) = updater::check_and_update() {
-                    discord.close();
-                    updater::restart_self();
+                    let _ = proxy.send_event(AppEvent::RestartApp);
+                    break;
                 }
             }
 
@@ -137,22 +142,38 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
             was_active = true;
 
             if config.require_running_process
-                && last_process_check.elapsed() >= Duration::from_secs(5)
+                && last_process_check.elapsed() >= Duration::from_secs(2)
             {
-                let now_running = is_star_citizen_running();
-                if now_running != game_running {
-                    game_running = now_running;
-                    if !game_running {
+                let now_proc = find_star_citizen_process();
+                let prev_pid = active_process.map(|p| p.pid);
+                let now_pid = now_proc.map(|p| p.pid);
+                if now_pid != prev_pid {
+                    active_process = now_proc;
+                    watcher.reset();
+                    state.reset();
+                    downed_trigger.reset();
+                    if let Some(proc_info) = active_process {
+                        state.session_start = proc_info.start_timestamp();
+                    } else {
                         discord.clear();
                     }
                 }
                 last_process_check = Instant::now();
             }
 
-            if !config.require_running_process || game_running {
-                let (lines, reset) = watcher.poll(&config);
+            let game_running = !config.require_running_process || active_process.is_some();
+            if game_running {
+                let min_log_time = if config.require_running_process {
+                    active_process.and_then(|p| p.start_time)
+                } else {
+                    None
+                };
+                let (lines, reset) = watcher.poll_for_process(&config, min_log_time);
                 if reset {
                     state.reset();
+                    if config.require_running_process {
+                        state.session_start = active_process.and_then(|p| p.start_timestamp());
+                    }
                 }
                 let snap = if config.use_telemetry {
                     telemetry.latest()
@@ -191,7 +212,10 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                         }
                     });
                 }
-                if watcher.current_path().is_some() || snap.is_some() {
+                if watcher.current_path().is_some()
+                    || snap.is_some()
+                    || (config.require_running_process && active_process.is_some())
+                {
                     let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
                     discord.update(&rendered);
 
@@ -251,6 +275,7 @@ struct TrayApp {
     main_window_open: Arc<AtomicBool>,
     settings_open: Arc<AtomicBool>,
     downed_alert_open: Arc<AtomicBool>,
+    open_app_on_start: bool,
     proxy: winit::event_loop::EventLoopProxy<AppEvent>,
     lang: Language,
 }
@@ -265,12 +290,14 @@ enum AppEvent {
     ConfigReloaded,
     TelemetryStateChanged(TelemetryConnectionState),
     PlayerDowned(DownedContext),
+    RestartApp,
 }
 
 impl TrayApp {
     fn new(
         initial_config: &Config,
         proxy: winit::event_loop::EventLoopProxy<AppEvent>,
+        open_app_on_start: bool,
     ) -> Self {
         let lang = Language::from_config_str(&initial_config.language);
         let tr = lang.strings();
@@ -322,6 +349,7 @@ impl TrayApp {
             main_window_open: Arc::new(AtomicBool::new(false)),
             settings_open: Arc::new(AtomicBool::new(false)),
             downed_alert_open: Arc::new(AtomicBool::new(false)),
+            open_app_on_start,
             proxy,
             lang,
         }
@@ -404,6 +432,10 @@ impl TrayApp {
 impl ApplicationHandler<AppEvent> for TrayApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         event_loop.set_control_flow(ControlFlow::Wait);
+        if self.open_app_on_start {
+            self.open_app_on_start = false;
+            self.toggle_main_window();
+        }
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, _event: WindowEvent) {}
@@ -464,6 +496,24 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 });
                 return;
             }
+            AppEvent::RestartApp => {
+                let reopen_app = self.main_window_open.load(Ordering::SeqCst);
+                config::request_main_window_close();
+                config::write_shutdown_all_signal();
+                if let Some(mut worker) = self.worker.take() {
+                    worker.shutdown.store(true, Ordering::SeqCst);
+                    if let Some(handle) = worker.handle.take() {
+                        let _ = handle.join();
+                    }
+                }
+                self._tray = None;
+                thread::sleep(Duration::from_millis(600));
+                if reopen_app {
+                    updater::restart_self_with_args(&["--open-app"]);
+                } else {
+                    updater::restart_self();
+                }
+            }
         };
 
         if event.id == self.show_hide_item.id() {
@@ -475,7 +525,7 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 return;
             }
             let updating = Arc::clone(&self.updating);
-            let shutdown_flag = self.worker.as_ref().map(|w| Arc::clone(&w.shutdown));
+            let proxy = self.proxy.clone();
             let lang = self.lang;
             thread::spawn(move || {
                 let tr = lang.strings();
@@ -487,16 +537,11 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                         );
                     }
                     Ok(UpdateResult::Updated { from, to }) => {
-                        if let Some(flag) = shutdown_flag {
-                            flag.store(true, Ordering::SeqCst);
-                        }
-                        config::request_main_window_close();
-                        thread::sleep(Duration::from_millis(400));
                         updater::show_message(
                             tr.msg_update_installed_title,
                             &tr.update_installed(&from, &to, lang),
                         );
-                        updater::restart_self();
+                        let _ = proxy.send_event(AppEvent::RestartApp);
                     }
                     Err(err) => {
                         updater::show_message(tr.msg_update_failed_title, &err);
@@ -506,6 +551,7 @@ impl ApplicationHandler<AppEvent> for TrayApp {
             });
         } else if event.id == self.quit_item.id() {
             config::request_main_window_close();
+            config::write_shutdown_all_signal();
             if let Some(mut worker) = self.worker.take() {
                 worker.shutdown.store(true, Ordering::SeqCst);
                 if let Some(handle) = worker.handle.take() {
@@ -634,6 +680,10 @@ fn main() {
 
     config::set_presence_paused(false);
     config::clear_main_window_close_request();
+    config::clear_shutdown_all_signal();
+    config::clear_app_restart_request();
+
+    let open_app_on_start = args.iter().any(|a| a == "--open-app");
 
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
@@ -655,6 +705,6 @@ fn main() {
         }
     }));
 
-    let mut app = TrayApp::new(&initial_config, proxy);
+    let mut app = TrayApp::new(&initial_config, proxy, open_app_on_start);
     let _ = event_loop.run_app(&mut app);
 }

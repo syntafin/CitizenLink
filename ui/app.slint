@@ -291,6 +291,9 @@ export component SettingsWindow inherits Window {
     in property <[string]> sc-dirs;
     in-out property <bool> require-running-process;
     in-out property <bool> autostart-enabled;
+    in property <bool> is-checking-update;
+    in property <string> update-status-text;
+    in property <int> update-status-level; // 0=muted, 1=ok, 2=err
 
     // Callbacks
     callback scenario-changed(int);
@@ -369,6 +372,7 @@ export component SettingsWindow inherits Window {
     callback open-config-file();
     callback run-setup-wizard();
     callback reload-config-now();
+    callback check-for-updates();
 
     callback select-language(int);
     callback select-env(int);
@@ -1087,6 +1091,30 @@ export component SettingsWindow inherits Window {
                                     preferred-height: 54px;
                                 }
                             }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+
+                                Button {
+                                    text: root.is-checking-update ? root.tr.update-checking-btn : root.tr.update-check-btn;
+                                    height: 32px;
+                                    enabled: !root.is-checking-update;
+                                    clicked => { root.check-for-updates(); }
+                                }
+
+                                if root.update-status-text != "" : Text {
+                                    horizontal-stretch: 1;
+                                    text: root.update-status-text;
+                                    font-size: 12px;
+                                    color: root.update-status-level == 1 ? Theme.status-ok
+                                        : (root.update-status-level == 2 ? Theme.status-err : Theme.text-secondary);
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                     }
 
@@ -1738,6 +1766,7 @@ export component OnboardingWindow inherits Window {
     callback open-config-file();
     callback run-setup-wizard();
     callback reload-config-now();
+    callback check-for-updates();
 
     callback select-language(int);
     callback add-sc-dir();

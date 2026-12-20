@@ -141,8 +141,14 @@ fn is_same_as_current_exe(candidate: &std::path::Path) -> bool {
 }
 
 pub fn restart_self() -> ! {
+    restart_self_with_args(&[])
+}
+
+pub fn restart_self_with_args(args: &[&str]) -> ! {
     if let Ok(exe) = env::current_exe() {
-        let _ = Command::new(exe).spawn();
+        let mut cmd = Command::new(exe);
+        cmd.args(args);
+        let _ = cmd.spawn();
     }
     std::process::exit(0);
 }

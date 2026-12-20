@@ -2,7 +2,9 @@ use crate::alerts::{
     check_dismiss_signal, dispatch_to_endpoint, save_active_alert, ActiveAlertRecord,
     AlertEndpoint, DispatchResult, DispatchedTarget, DownedContext, EndpointKind, ThreatTag,
 };
-use crate::config::{resolve_config_path, Config};
+use crate::config::{
+    current_unix_ms, is_shutdown_all_requested_since, resolve_config_path, Config,
+};
 use crate::i18n::Language;
 use crate::secret_store;
 use crate::settings_ui::{AlertEndpointChoice, DownedAlertTexts, DownedAlertWindow};
@@ -219,6 +221,7 @@ fn sync_popup_ui(win: &DownedAlertWindow, st: &PopupState) {
 }
 
 pub fn run_downed_alert_window(ctx: DownedContext) {
+    let process_started_ms = current_unix_ms();
     let config = Config::load(&resolve_config_path());
     let lang = Language::from_config_str(&config.language);
 
@@ -373,6 +376,10 @@ pub fn run_downed_alert_window(ctx: DownedContext) {
             let Some(w) = weak.upgrade() else {
                 return;
             };
+            if is_shutdown_all_requested_since(process_started_ms) {
+                let _ = w.hide();
+                return;
+            }
             let mut st = st_rc.borrow_mut();
 
             // 1. Prüfen ob Spieler gestorben oder wiederbelebt wurde (nur bei echtem Notruf)
