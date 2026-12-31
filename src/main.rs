@@ -6,6 +6,8 @@ mod blueprints;
 mod config;
 mod discord;
 mod downed_ui;
+mod economy;
+mod economy_chart;
 mod i18n;
 mod layout;
 mod log_watcher;
@@ -77,11 +79,16 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
         let mut watcher = LogWatcher::new();
         let mut state = PresenceState::default();
         let mut discord = DiscordClient::new(config.discord_app_id.clone());
-        let telemetry = TelemetryClient::start(
+        let telemetry = TelemetryClient::start_with_recording(
             config.use_telemetry,
             config.telemetry_port,
             secret_store::load_passphrase(),
+            true,
         );
+        let mut economy_store = economy::EconomyStore::load_default();
+        let mut economy_mtime = std::fs::metadata(economy_store.path())
+            .and_then(|m| m.modified())
+            .ok();
         let mut last_tel_state: Option<TelemetryConnectionState> = None;
         let mut downed_trigger = DownedTrigger::default();
 
@@ -180,6 +187,37 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 } else {
                     None
                 };
+                let balance_samples = telemetry.drain_balance_events();
+                if !balance_samples.is_empty() {
+                    let cur_mtime = std::fs::metadata(economy_store.path())
+                        .and_then(|m| m.modified())
+                        .ok();
+                    if cur_mtime != economy_mtime {
+                        economy_store = economy::EconomyStore::load_default();
+                        economy_mtime = cur_mtime;
+                    }
+                    let current_env = state
+                        .env
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            (!config.preferred_env.trim().is_empty())
+                                .then_some(config.preferred_env.as_str())
+                        })
+                        .unwrap_or("LIVE");
+                    let proc_opt = active_process.or_else(find_star_citizen_process);
+                    let mut changed = false;
+                    for sample in balance_samples {
+                        if economy_store.record_sample(sample, proc_opt, current_env) {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        economy_mtime = std::fs::metadata(economy_store.path())
+                            .and_then(|m| m.modified())
+                            .ok();
+                    }
+                }
                 let lang = Language::from_config_str(&config.language);
                 let mut new_live_blueprints: Vec<BlueprintEvent> = Vec::new();
                 for line in &lines {
@@ -633,6 +671,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--blueprints") {
         main_ui::run_main_window(1);
+        return;
+    }
+    if args.iter().any(|a| a == "--ledger" || a == "--bilanz") {
+        main_ui::run_main_window(2);
         return;
     }
     if args.iter().any(|a| a == "--onboarding") {

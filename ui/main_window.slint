@@ -2,11 +2,15 @@ import { Button, ScrollView } from "std-widgets.slint";
 import {
     Theme,
     BlueprintHistoryItem,
+    LedgerSummaryData,
+    LedgerSessionItem,
+    LedgerTransactionItem,
     UiTexts,
     Card,
     SectionTitle,
     MutedText,
     NavItem,
+    ChoicePill,
     WidgetRowPair,
     VitalsWidgetData,
     ShipWidgetData,
@@ -31,7 +35,7 @@ export component MainWindow inherits Window {
 
     in property <UiTexts> tr;
     in property <WidgetTexts> wt;
-    in-out property <int> active-tab: 0; // 0 = Dashboard, 1 = Blueprints
+    in-out property <int> active-tab: 0; // 0 = Dashboard, 1 = Blueprints, 2 = Bilanz
 
     // Status & Discord Preview
     in property <string> dash-pilot-headline;
@@ -61,10 +65,26 @@ export component MainWindow inherits Window {
     in property <[BlueprintHistoryItem]> bp-history;
     in property <string> bp-count-label;
 
+    // Ledger / Bilanz
+    in property <LedgerSummaryData> ledger-summary;
+    in property <image> ledger-chart-image;
+    in property <[string]> ledger-envs;
+    in property <string> ledger-selected-env;
+    in property <int> ledger-timeframe: 3; // 0 = Session, 1 = 7d, 2 = 30d, 3 = All
+    in property <int> ledger-tx-filter: 0; // 0 = All, 1 = Income, 2 = Expense
+    in property <bool> ledger-confirm-clear: false;
+    in property <[LedgerSessionItem]> ledger-sessions;
+    in property <[LedgerTransactionItem]> ledger-transactions;
+
     callback toggle-presence-paused();
-    callback open-settings(int); // -1 = default tab, 5 = blueprints API, 6 = widgets
+    callback open-settings(int); // -1 = default tab, 1 = telemetry, 5 = blueprints API, 6 = widgets
     callback refresh-blueprints();
     callback clear-blueprints();
+    callback select-ledger-env(string);
+    callback select-ledger-timeframe(int);
+    callback select-ledger-tx-filter(int);
+    callback refresh-ledger();
+    callback clear-ledger-env();
 
     HorizontalLayout {
         // Left Sidebar
@@ -110,6 +130,12 @@ export component MainWindow inherits Window {
                     label: root.tr.nav-blueprints;
                     active: root.active-tab == 1;
                     clicked => { root.active-tab = 1; }
+                }
+
+                NavItem {
+                    label: root.tr.nav-ledger;
+                    active: root.active-tab == 2;
+                    clicked => { root.active-tab = 2; }
                 }
 
                 Rectangle { vertical-stretch: 1; }
@@ -506,6 +532,616 @@ export component MainWindow inherits Window {
                                     font-size: 11px;
                                     color: Theme.text-secondary;
                                     overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 2: Bilanz / Ledger
+                if root.active-tab == 2 : VerticalLayout {
+                    spacing: 16px;
+
+                    // Header & Filter Card
+                    Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    SectionTitle { text: root.tr.ledger-title; }
+                                    if root.ledger-summary.session-count-text != "" : Text {
+                                        text: root.ledger-summary.session-count-text;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                MutedText { text: root.tr.ledger-subtitle; }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                Button {
+                                    text: root.tr.ledger-btn-refresh;
+                                    height: 30px;
+                                    clicked => { root.refresh-ledger(); }
+                                }
+                                Button {
+                                    text: root.ledger-confirm-clear ? root.tr.ledger-btn-reset-confirm : root.tr.ledger-btn-reset;
+                                    height: 30px;
+                                    enabled: root.ledger-summary.has-data;
+                                    clicked => { root.clear-ledger-env(); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for env-name in root.ledger-envs : ChoicePill {
+                                    label: env-name;
+                                    selected: root.ledger-selected-env == env-name;
+                                    clicked => { root.select-ledger-env(env-name); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                ChoicePill {
+                                    label: root.tr.ledger-tf-session;
+                                    selected: root.ledger-timeframe == 0;
+                                    clicked => { root.select-ledger-timeframe(0); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.ledger-tf-7d;
+                                    selected: root.ledger-timeframe == 1;
+                                    clicked => { root.select-ledger-timeframe(1); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.ledger-tf-30d;
+                                    selected: root.ledger-timeframe == 2;
+                                    clicked => { root.select-ledger-timeframe(2); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.ledger-tf-all;
+                                    selected: root.ledger-timeframe == 3;
+                                    clicked => { root.select-ledger-timeframe(3); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Empty state: telemetry disabled / missing passphrase
+                    if !root.ledger-summary.has-data && !root.ledger-summary.telemetry-ready : Card {
+                        SectionTitle { text: root.tr.ledger-empty-no-tel-title; }
+                        MutedText { text: root.tr.ledger-empty-no-tel-body; }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: root.tr.ledger-btn-setup-tel;
+                                height: 32px;
+                                clicked => { root.open-settings(1); }
+                            }
+                        }
+                    }
+
+                    // Empty state: telemetry ready, waiting for PU session data
+                    if !root.ledger-summary.has-data && root.ledger-summary.telemetry-ready : Card {
+                        SectionTitle { text: root.tr.ledger-empty-waiting-title; }
+                        MutedText { text: root.tr.ledger-empty-waiting-body; }
+                    }
+
+                    // Card 1: Balance Summary & Wealth Curve
+                    if root.ledger-summary.has-data : Card {
+                        HorizontalLayout {
+                            spacing: 20px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 2;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                spacing: 4px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.tr.ledger-current-balance;
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                }
+                                Text {
+                                    text: root.ledger-summary.current-balance-text;
+                                    font-size: 24px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: root.ledger-summary.net-delta-text;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: root.ledger-summary.net-positive ? Theme.status-ok
+                                            : (root.ledger-summary.net-negative ? Theme.status-err : Theme.text-secondary);
+                                    }
+                                    Text {
+                                        text: root.tr.ledger-net-period;
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if root.ledger-summary.has-offline-delta : Text {
+                                    text: root.tr.ledger-offline-note + ": " + root.ledger-summary.offline-delta-text;
+                                    font-size: 11px;
+                                    color: Theme.status-warn;
+                                    overflow: elide;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                horizontal-stretch: 2;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                spacing: 10px;
+                                alignment: end;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    background: #1b1e23;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 4px;
+                                        alignment: center;
+                                        Text {
+                                            text: root.tr.ledger-income;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                        }
+                                        Text {
+                                            text: root.ledger-summary.total-income-text;
+                                            font-size: 16px;
+                                            font-weight: 700;
+                                            color: Theme.status-ok;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    background: #1b1e23;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 4px;
+                                        alignment: center;
+                                        Text {
+                                            text: root.tr.ledger-expense;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                        }
+                                        Text {
+                                            text: root.ledger-summary.total-expense-text;
+                                            font-size: 16px;
+                                            font-weight: 700;
+                                            color: Theme.status-err;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                spacing: 2px;
+                                Text {
+                                    text: root.ledger-summary.chart-title;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                }
+                                if root.ledger-summary.chart-subtitle != "" : Text {
+                                    text: root.ledger-summary.chart-subtitle;
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                }
+                            }
+
+                            if root.ledger-summary.has-offline-jump : HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                Rectangle {
+                                    width: 14px;
+                                    height: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: Theme.status-warn;
+                                }
+                                Text {
+                                    text: root.tr.ledger-chart-offline-legend;
+                                    font-size: 11px;
+                                    color: Theme.status-warn;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                VerticalLayout {
+                                    width: 68px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: root.ledger-summary.chart-y-max;
+                                        font-size: 10px;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        text: root.ledger-summary.chart-y-mid;
+                                        font-size: 10px;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        text: root.ledger-summary.chart-y-min;
+                                        font-size: 10px;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 170px;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+                                    background: #1b1e23;
+                                    clip: true;
+
+                                    Image {
+                                        source: root.ledger-chart-image;
+                                        width: 100%;
+                                        height: 100%;
+                                        image-fit: fill;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 76px;
+                                alignment: space-between;
+
+                                Text {
+                                    text: root.ledger-summary.chart-x-start;
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                }
+                                Text {
+                                    text: root.ledger-summary.chart-x-mid;
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                }
+                                Text {
+                                    text: root.ledger-summary.chart-x-end;
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                }
+                            }
+                        }
+                    }
+
+                    // Card 2: Income / Expense Bars per Session
+                    if root.ledger-summary.has-data : Card {
+                        SectionTitle { text: root.tr.ledger-sessions-title; }
+
+                        if root.ledger-sessions.length == 0 : MutedText {
+                            text: root.tr.ledger-sessions-empty;
+                        }
+
+                        for sess in root.ledger-sessions : Rectangle {
+                            background: #1b1e23;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 10px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        Text {
+                                            text: sess.date-label;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: sess.duration-label;
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        if sess.is-live : Rectangle {
+                                            height: 18px;
+                                            border-radius: 4px;
+                                            background: #1a3326;
+                                            border-width: 1px;
+                                            border-color: Theme.status-ok;
+                                            y: (parent.height - self.height) / 2;
+
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                alignment: center;
+                                                Text {
+                                                    text: root.tr.ledger-live-badge;
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    color: Theme.status-ok;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            text: sess.tx-count-text;
+                                            font-size: 11px;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: end;
+
+                                        Text {
+                                            text: sess.balance-range-text;
+                                            font-size: 11px;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: sess.net-text;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            color: sess.net-positive ? Theme.status-ok
+                                                : (sess.net-negative ? Theme.status-err : Theme.text-secondary);
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                // Dual proportional income/expense bars
+                                HorizontalLayout {
+                                    spacing: 14px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        spacing: 3px;
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: root.tr.ledger-income;
+                                                font-size: 10px;
+                                                color: Theme.text-muted;
+                                            }
+                                            Text {
+                                                text: sess.income-text;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Theme.status-ok;
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            background: #14171c;
+                                            clip: true;
+
+                                            Rectangle {
+                                                x: 0;
+                                                y: 0;
+                                                height: parent.height;
+                                                width: parent.width * max(0.0, min(1.0, sess.income-ratio));
+                                                border-radius: 3px;
+                                                background: Theme.status-ok;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        spacing: 3px;
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: root.tr.ledger-expense;
+                                                font-size: 10px;
+                                                color: Theme.text-muted;
+                                            }
+                                            Text {
+                                                text: sess.expense-text;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Theme.status-err;
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            background: #14171c;
+                                            clip: true;
+
+                                            Rectangle {
+                                                x: 0;
+                                                y: 0;
+                                                height: parent.height;
+                                                width: parent.width * max(0.0, min(1.0, sess.expense-ratio));
+                                                border-radius: 3px;
+                                                background: Theme.status-err;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if sess.has-offline-delta : Text {
+                                    text: root.tr.ledger-offline-note + ": " + sess.offline-delta-text;
+                                    font-size: 11px;
+                                    color: Theme.status-warn;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    // Card 3: Transactions Feed
+                    if root.ledger-summary.has-data : Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 10px;
+
+                            SectionTitle {
+                                text: root.tr.ledger-tx-title;
+                                vertical-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                ChoicePill {
+                                    label: root.tr.ledger-tx-all;
+                                    selected: root.ledger-tx-filter == 0;
+                                    clicked => { root.select-ledger-tx-filter(0); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.ledger-tx-income;
+                                    selected: root.ledger-tx-filter == 1;
+                                    clicked => { root.select-ledger-tx-filter(1); }
+                                }
+                                ChoicePill {
+                                    label: root.tr.ledger-tx-expense;
+                                    selected: root.ledger-tx-filter == 2;
+                                    clicked => { root.select-ledger-tx-filter(2); }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                        if root.ledger-transactions.length == 0 : MutedText {
+                            text: root.tr.ledger-tx-empty;
+                        }
+
+                        for tx in root.ledger-transactions : Rectangle {
+                            background: #1b1e23;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 12px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: tx.delta-text;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: tx.is-income ? Theme.status-ok : Theme.status-err;
+                                    }
+                                    if tx.context-text != "" : Text {
+                                        text: tx.context-text;
+                                        font-size: 11px;
+                                        color: Theme.text-secondary;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: tx.balance-after-text;
+                                        font-size: 11px;
+                                        color: Theme.text-primary;
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        text: tx.timestamp-text;
+                                        font-size: 10px;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: right;
+                                    }
                                 }
                             }
                         }

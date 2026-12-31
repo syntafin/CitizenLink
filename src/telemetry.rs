@@ -1,8 +1,11 @@
 #[cfg(not(test))]
 use crate::config;
+use crate::economy::BalanceSample;
 #[cfg(not(test))]
 use crate::log_watcher::find_star_citizen_process;
 use crate::log_watcher::StarCitizenProcess;
+use crate::state::prettify_vehicle_class;
+use chrono::Utc;
 use sc_telemetry_client::{
     connect, list_triggerable_actions, retry_delay, service_client, ClientError, ContractLatch,
     Passphrase, BACKOFF_MIN,
@@ -872,11 +875,21 @@ pub struct TelemetryClient {
     wake: Arc<Notify>,
     connection_state: Arc<Mutex<TelemetryConnectionState>>,
     snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
+    balance_events: Arc<Mutex<Vec<BalanceSample>>>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl TelemetryClient {
     pub fn start(initially_enabled: bool, port: u16, passphrase: Option<String>) -> Self {
+        Self::start_with_recording(initially_enabled, port, passphrase, false)
+    }
+
+    pub fn start_with_recording(
+        initially_enabled: bool,
+        port: u16,
+        passphrase: Option<String>,
+        record_balance_events: bool,
+    ) -> Self {
         let initial_state = if !initially_enabled {
             TelemetryConnectionState::Disabled
         } else if passphrase.as_deref().unwrap_or("").trim().is_empty() {
@@ -895,6 +908,7 @@ impl TelemetryClient {
         let wake = Arc::new(Notify::new());
         let connection_state = Arc::new(Mutex::new(initial_state));
         let snapshot = Arc::new(Mutex::new(None));
+        let balance_events = Arc::new(Mutex::new(Vec::new()));
 
         let c_config = Arc::clone(&config);
         let c_dirty = Arc::clone(&config_dirty);
@@ -902,6 +916,7 @@ impl TelemetryClient {
         let c_wake = Arc::clone(&wake);
         let c_conn_state = Arc::clone(&connection_state);
         let c_snapshot = Arc::clone(&snapshot);
+        let c_balance_events = Arc::clone(&balance_events);
 
         let handle = thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -917,6 +932,8 @@ impl TelemetryClient {
                 c_wake,
                 c_conn_state,
                 c_snapshot,
+                record_balance_events,
+                c_balance_events,
             ));
         });
 
@@ -927,8 +944,16 @@ impl TelemetryClient {
             wake,
             connection_state,
             snapshot,
+            balance_events,
             handle: Some(handle),
         }
+    }
+
+    pub fn drain_balance_events(&self) -> Vec<BalanceSample> {
+        let Ok(mut guard) = self.balance_events.lock() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut *guard)
     }
 
     pub fn reconfigure(&self, enabled: bool, port: u16, passphrase: Option<String>) {
@@ -1058,6 +1083,34 @@ enum SessionOutcome {
     Ended,
 }
 
+fn activity_label(mode: OperatorMode) -> Option<String> {
+    let s = match mode {
+        OperatorMode::Mining => "Mining",
+        OperatorMode::Salvage => "Salvage",
+        OperatorMode::Scanning => "Scanning",
+        OperatorMode::Turret => "Turret",
+        OperatorMode::Missile => "Missile",
+        OperatorMode::Refuel => "Refuel",
+        OperatorMode::Combat => "Combat",
+        OperatorMode::Flight
+        | OperatorMode::QuantumNavigation
+        | OperatorMode::Inactive
+        | OperatorMode::Unknown => return None,
+    };
+    Some(s.to_string())
+}
+
+fn vehicle_context_label(snap: &TelemetrySnapshot) -> Option<String> {
+    let v = snap.vehicle.as_ref().or(snap.last_vehicle.as_ref())?;
+    if !v.display_name.trim().is_empty() && !v.display_name.contains('_') {
+        Some(v.display_name.trim().to_string())
+    } else if !v.class_name.trim().is_empty() {
+        Some(prettify_vehicle_class(&v.class_name))
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_lossless_session(
     addr: &str,
@@ -1068,6 +1121,8 @@ async fn run_lossless_session(
     connection_state: &Mutex<TelemetryConnectionState>,
     snapshot: &Mutex<Option<TelemetrySnapshot>>,
     session_initial_uec: &mut Option<i64>,
+    record_balance_events: bool,
+    balance_events: &Mutex<Vec<BalanceSample>>,
 ) -> SessionOutcome {
     let link = tokio::select! {
         biased;
@@ -1133,6 +1188,9 @@ async fn run_lossless_session(
     let mut contract_latch = ContractLatch::default();
     let mut last_sequence: Option<u64> = None;
     let mut baseline_resolved = false;
+    let mut last_recorded_balance: Option<i64> = None;
+    let mut last_heartbeat_at: Option<Instant> = None;
+    let mut recent_contract: Option<(String, Instant)> = None;
 
     // Verlustfreie Verarbeitung jedes einzelnen gRPC-Frames (kein watch-Channel-Overwrite)
     loop {
@@ -1158,6 +1216,9 @@ async fn run_lossless_session(
                         if is_new {
                             last_sequence = seq;
                             local_state.apply_frame(&frame, &mut contract_latch);
+                            if let Some(ref c) = local_state.contract {
+                                recent_contract = Some((c.title.clone(), Instant::now()));
+                            }
                             if !baseline_resolved {
                                 if let Some(cur_balance) = local_state.uec_balance {
                                     let baseline = resolve_session_uec_baseline(
@@ -1166,6 +1227,55 @@ async fn run_lossless_session(
                                     );
                                     local_state.initial_uec_balance = Some(baseline);
                                     baseline_resolved = true;
+                                }
+                            }
+                            let frame_uec_balance = frame
+                                .actor
+                                .as_ref()
+                                .and_then(|a| a.state.as_ref())
+                                .map(|s| s.uec_balance);
+                            if record_balance_events
+                                && local_state.game_state == GameSessionState::InGame
+                                && local_state
+                                    .game_mode
+                                    .as_deref()
+                                    .is_none_or(|m| !m.starts_with("EA_"))
+                            {
+                                if let Some(cur_balance) =
+                                    frame_uec_balance.filter(|&b| b > 0)
+                                {
+                                    let balance_changed = last_recorded_balance != Some(cur_balance);
+                                    let heartbeat_due = last_heartbeat_at
+                                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+                                    if balance_changed || heartbeat_due {
+                                        let contract = local_state
+                                            .contract
+                                            .as_ref()
+                                            .map(|c| c.title.clone())
+                                            .or_else(|| {
+                                                recent_contract.as_ref().and_then(|(title, at)| {
+                                                    (at.elapsed() <= Duration::from_secs(15))
+                                                        .then(|| title.clone())
+                                                })
+                                            });
+                                        let sample = BalanceSample {
+                                            timestamp_unix: Utc::now().timestamp(),
+                                            balance: cur_balance,
+                                            player_name: local_state.player_name.clone(),
+                                            location: local_state
+                                                .location
+                                                .as_ref()
+                                                .map(|l| l.full_path()),
+                                            ship: vehicle_context_label(&local_state),
+                                            contract,
+                                            activity: activity_label(local_state.operator_mode),
+                                        };
+                                        if let Ok(mut q) = balance_events.lock() {
+                                            q.push(sample);
+                                        }
+                                        last_recorded_balance = Some(cur_balance);
+                                        last_heartbeat_at = Some(Instant::now());
+                                    }
                                 }
                             }
                         } else {
@@ -1188,6 +1298,7 @@ async fn run_lossless_session(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_telemetry_supervisor(
     config: Arc<Mutex<ClientConfig>>,
     config_dirty: Arc<AtomicBool>,
@@ -1195,6 +1306,8 @@ async fn run_telemetry_supervisor(
     wake: Arc<Notify>,
     connection_state: Arc<Mutex<TelemetryConnectionState>>,
     snapshot: Arc<Mutex<Option<TelemetrySnapshot>>>,
+    record_balance_events: bool,
+    balance_events: Arc<Mutex<Vec<BalanceSample>>>,
 ) {
     while !shutdown.load(Ordering::SeqCst) {
         config_dirty.store(false, Ordering::SeqCst);
@@ -1251,6 +1364,8 @@ async fn run_telemetry_supervisor(
                 &connection_state,
                 &snapshot,
                 &mut session_initial_uec,
+                record_balance_events,
+                &balance_events,
             )
             .await
             {
@@ -1803,5 +1918,77 @@ mod tests {
         assert_eq!(b3, 13_379_015);
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[tokio::test]
+    async fn emits_balance_events_only_for_pu_ingame_positive_balance() {
+        let mut frontend = rich_sample_frame(1);
+        frontend.game.as_mut().unwrap().state = GameState::FrontEnd as i32;
+
+        let mut ac_frame = rich_sample_frame(2);
+        ac_frame.game.as_mut().unwrap().game_mode = "EA_FreeFlight".to_string();
+
+        let mut zero_bal = rich_sample_frame(3);
+        zero_bal
+            .actor
+            .as_mut()
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap()
+            .uec_balance = 0;
+
+        let mut pu_1 = rich_sample_frame(4);
+        pu_1.actor
+            .as_mut()
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap()
+            .uec_balance = 1_000_000;
+
+        let mut pu_2 = rich_sample_frame(5);
+        pu_2.actor
+            .as_mut()
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap()
+            .uec_balance = 1_065_000;
+
+        let mock = MockServer::builder()
+            .frames(vec![frontend, ac_frame, zero_bal, pu_1, pu_2])
+            .passphrase("ledger-passphrase")
+            .start()
+            .await;
+
+        let port = mock.addr().port();
+        let client = TelemetryClient::start_with_recording(
+            true,
+            port,
+            Some("ledger-passphrase".to_string()),
+            true,
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut collected = Vec::new();
+        while Instant::now() < deadline {
+            collected.extend(client.drain_balance_events());
+            if collected.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(client);
+
+        assert_eq!(collected.len(), 2);
+        assert_eq!(collected[0].balance, 1_000_000);
+        assert_eq!(collected[1].balance, 1_065_000);
+        assert_eq!(collected[1].contract.as_deref(), Some("VLRT Bounty Target"));
+        assert_eq!(collected[1].ship.as_deref(), Some("Aegis Gladius"));
+        assert_eq!(
+            collected[1].location.as_deref(),
+            Some("Stanton • Crusader • Orison")
+        );
     }
 }

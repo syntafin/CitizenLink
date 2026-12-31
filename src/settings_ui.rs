@@ -668,6 +668,12 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "Blueprints",
         }
         .into(),
+        nav_ledger: match lang {
+            Language::De => "Bilanz",
+            Language::Fr => "Bilan",
+            Language::En => "Ledger",
+        }
+        .into(),
         nav_general: tr.settings_tab_general.into(),
         btn_defaults: tr.settings_reset.into(),
         btn_close: btn_close.into(),
@@ -1191,6 +1197,169 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::De => "Noch keine Blueprints empfangen. Neue Drops erscheinen automatisch hier.",
             Language::Fr => "Aucun plan reçu pour l'instant. Les nouveaux apparaîtront ici.",
             Language::En => "No blueprints received yet. New drops will appear here automatically.",
+        }
+        .into(),
+        ledger_title: match lang {
+            Language::De => "Bilanz",
+            Language::Fr => "Bilan",
+            Language::En => "Ledger",
+        }
+        .into(),
+        ledger_subtitle: match lang {
+            Language::De => "Einnahmen, Ausgaben und Vermögensentwicklung aus der Live-Telemetrie.",
+            Language::Fr => "Revenus, dépenses et évolution du solde issus de la télémétrie en direct.",
+            Language::En => "Income, expenses, and balance history tracked from live telemetry.",
+        }
+        .into(),
+        ledger_tf_session: match lang {
+            Language::De => "Session",
+            Language::Fr => "Session",
+            Language::En => "Session",
+        }
+        .into(),
+        ledger_tf_7d: match lang {
+            Language::De => "7 Tage",
+            Language::Fr => "7 jours",
+            Language::En => "7 Days",
+        }
+        .into(),
+        ledger_tf_30d: match lang {
+            Language::De => "30 Tage",
+            Language::Fr => "30 jours",
+            Language::En => "30 Days",
+        }
+        .into(),
+        ledger_tf_all: match lang {
+            Language::De => "Alle",
+            Language::Fr => "Tout",
+            Language::En => "All",
+        }
+        .into(),
+        ledger_btn_refresh: match lang {
+            Language::De => "Aktualisieren",
+            Language::Fr => "Actualiser",
+            Language::En => "Refresh",
+        }
+        .into(),
+        ledger_btn_reset: match lang {
+            Language::De => "Zurücksetzen",
+            Language::Fr => "Réinitialiser",
+            Language::En => "Reset",
+        }
+        .into(),
+        ledger_btn_reset_confirm: match lang {
+            Language::De => "Wirklich löschen?",
+            Language::Fr => "Confirmer ?",
+            Language::En => "Confirm reset?",
+        }
+        .into(),
+        ledger_btn_setup_tel: match lang {
+            Language::De => "Telemetrie einrichten",
+            Language::Fr => "Configurer la télémétrie",
+            Language::En => "Configure Telemetry",
+        }
+        .into(),
+        ledger_empty_no_tel_title: match lang {
+            Language::De => "Live-Telemetrie erforderlich",
+            Language::Fr => "Télémétrie en direct requise",
+            Language::En => "Live Telemetry Required",
+        }
+        .into(),
+        ledger_empty_no_tel_body: match lang {
+            Language::De => "Die Bilanz erfasst Kontostandsänderungen ausschließlich über die offizielle Star-Citizen-Telemetrie. Aktiviere sie in den Einstellungen und hinterlege deine Passphrase.",
+            Language::Fr => "Le bilan suit les variations de solde uniquement via la télémétrie officielle de Star Citizen. Activez-la dans les paramètres avec votre phrase secrète.",
+            Language::En => "The ledger tracks balance changes exclusively via official Star Citizen telemetry. Enable it in Settings and add your passphrase to start recording.",
+        }
+        .into(),
+        ledger_empty_waiting_title: match lang {
+            Language::De => "Noch keine Einträge in dieser Umgebung",
+            Language::Fr => "Aucune donnée pour cet environnement",
+            Language::En => "No Entries for This Environment Yet",
+        }
+        .into(),
+        ledger_empty_waiting_body: match lang {
+            Language::De => "Die Aufzeichnung startet automatisch, sobald du mit CitizenLink im Persistent Universe geladen bist und die Live-Telemetrie einen Kontostand sendet.",
+            Language::Fr => "L'enregistrement démarre automatiquement dès que vous entrez dans l'Univers Persistant avec CitizenLink actif.",
+            Language::En => "Recording starts automatically as soon as you load into the Persistent Universe with CitizenLink running and telemetry connected.",
+        }
+        .into(),
+        ledger_current_balance: match lang {
+            Language::De => "Aktueller Kontostand",
+            Language::Fr => "Solde actuel",
+            Language::En => "Current Balance",
+        }
+        .into(),
+        ledger_net_period: match lang {
+            Language::De => "Netto im Zeitraum",
+            Language::Fr => "Net sur la période",
+            Language::En => "Net in period",
+        }
+        .into(),
+        ledger_income: match lang {
+            Language::De => "Einnahmen",
+            Language::Fr => "Revenus",
+            Language::En => "Income",
+        }
+        .into(),
+        ledger_expense: match lang {
+            Language::De => "Ausgaben",
+            Language::Fr => "Dépenses",
+            Language::En => "Expenses",
+        }
+        .into(),
+        ledger_offline_note: match lang {
+            Language::De => "Offline-Änderung",
+            Language::Fr => "Variation hors ligne",
+            Language::En => "Offline change",
+        }
+        .into(),
+        ledger_chart_offline_legend: match lang {
+            Language::De => "Offline-Sprung",
+            Language::Fr => "Saut hors ligne",
+            Language::En => "Offline jump",
+        }
+        .into(),
+        ledger_sessions_title: match lang {
+            Language::De => "Einnahmen & Ausgaben pro Session",
+            Language::Fr => "Revenus et dépenses par session",
+            Language::En => "Income & Expenses per Session",
+        }
+        .into(),
+        ledger_sessions_empty: match lang {
+            Language::De => "Keine Sessions im gewählten Zeitraum.",
+            Language::Fr => "Aucune session sur cette période.",
+            Language::En => "No sessions in the selected timeframe.",
+        }
+        .into(),
+        ledger_live_badge: "LIVE".into(),
+        ledger_tx_title: match lang {
+            Language::De => "Buchungen",
+            Language::Fr => "Transactions",
+            Language::En => "Transactions",
+        }
+        .into(),
+        ledger_tx_all: match lang {
+            Language::De => "Alle",
+            Language::Fr => "Tout",
+            Language::En => "All",
+        }
+        .into(),
+        ledger_tx_income: match lang {
+            Language::De => "Einnahmen",
+            Language::Fr => "Revenus",
+            Language::En => "Income",
+        }
+        .into(),
+        ledger_tx_expense: match lang {
+            Language::De => "Ausgaben",
+            Language::Fr => "Dépenses",
+            Language::En => "Expenses",
+        }
+        .into(),
+        ledger_tx_empty: match lang {
+            Language::De => "Noch keine einzelnen Kontostandsänderungen für diesen Filter erfasst.",
+            Language::Fr => "Aucune variation individuelle enregistrée pour ce filtre.",
+            Language::En => "No individual balance changes recorded for this filter yet.",
         }
         .into(),
         nav_widgets: match lang {

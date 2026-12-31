@@ -54,6 +54,54 @@ export struct BlueprintHistoryItem {
     api-sent: bool,
 }
 
+export struct LedgerSummaryData {
+    has-data: bool,
+    telemetry-ready: bool,
+    current-balance-text: string,
+    net-delta-text: string,
+    net-positive: bool,
+    net-negative: bool,
+    total-income-text: string,
+    total-expense-text: string,
+    has-offline-delta: bool,
+    offline-delta-text: string,
+    session-count-text: string,
+    chart-title: string,
+    chart-subtitle: string,
+    chart-y-max: string,
+    chart-y-mid: string,
+    chart-y-min: string,
+    chart-x-start: string,
+    chart-x-mid: string,
+    chart-x-end: string,
+    has-offline-jump: bool,
+}
+
+export struct LedgerSessionItem {
+    date-label: string,
+    duration-label: string,
+    is-live: bool,
+    balance-range-text: string,
+    net-text: string,
+    net-positive: bool,
+    net-negative: bool,
+    income-text: string,
+    income-ratio: float,
+    expense-text: string,
+    expense-ratio: float,
+    has-offline-delta: bool,
+    offline-delta-text: string,
+    tx-count-text: string,
+}
+
+export struct LedgerTransactionItem {
+    delta-text: string,
+    is-income: bool,
+    balance-after-text: string,
+    context-text: string,
+    timestamp-text: string,
+}
+
 export struct WidgetRowPair {
     left-id: int,
     right-id: int,
@@ -289,6 +337,7 @@ export struct UiTexts {
     nav-privacy: string,
     nav-alerts: string,
     nav-blueprints: string,
+    nav-ledger: string,
     nav-widgets: string,
     nav-general: string,
     btn-open-settings: string,
@@ -491,6 +540,36 @@ export struct UiTexts {
     dash-card-bp-title: string,
     dash-btn-all-bp: string,
     dash-bp-empty: string,
+
+    // Ledger / Bilanz tab
+    ledger-title: string,
+    ledger-subtitle: string,
+    ledger-tf-session: string,
+    ledger-tf-7d: string,
+    ledger-tf-30d: string,
+    ledger-tf-all: string,
+    ledger-btn-refresh: string,
+    ledger-btn-reset: string,
+    ledger-btn-reset-confirm: string,
+    ledger-btn-setup-tel: string,
+    ledger-empty-no-tel-title: string,
+    ledger-empty-no-tel-body: string,
+    ledger-empty-waiting-title: string,
+    ledger-empty-waiting-body: string,
+    ledger-current-balance: string,
+    ledger-net-period: string,
+    ledger-income: string,
+    ledger-expense: string,
+    ledger-offline-note: string,
+    ledger-chart-offline-legend: string,
+    ledger-sessions-title: string,
+    ledger-sessions-empty: string,
+    ledger-live-badge: string,
+    ledger-tx-title: string,
+    ledger-tx-all: string,
+    ledger-tx-income: string,
+    ledger-tx-expense: string,
+    ledger-tx-empty: string,
 }
 
 export component Card inherits Rectangle {

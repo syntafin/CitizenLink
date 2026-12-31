@@ -4,22 +4,28 @@ use crate::config::{
     is_shutdown_all_requested_since, resolve_config_path, set_presence_paused,
     take_main_window_close_request, Config, WidgetId,
 };
+use crate::economy::{EconomySession, EconomyStore, LedgerTimeframe, TxFilter};
+use crate::economy_chart::{build_chart_points, render_wealth_chart};
 use crate::i18n::Language;
 use crate::layout::TimerMode;
-use crate::log_watcher::LogWatcher;
+use crate::log_watcher::{find_star_citizen_process, LogWatcher, StarCitizenProcess};
 use crate::parser::apply_log_line;
 use crate::secret_store;
 use crate::settings_ui::{
     build_ui_texts, BlueprintHistoryItem, CombatWidgetData, ContractWidgetData, EnvWidgetData,
-    IconCache, MainWindow, PerfWidgetData, QuantumWidgetData, SessionWidgetData, ShipWidgetData,
-    VitalsWidgetData, WidgetRowPair, WidgetTexts, WidgetWeaponItem,
+    IconCache, LedgerSessionItem, LedgerSummaryData, LedgerTransactionItem, MainWindow,
+    PerfWidgetData, QuantumWidgetData, SessionWidgetData, ShipWidgetData, VitalsWidgetData,
+    WidgetRowPair, WidgetTexts, WidgetWeaponItem,
 };
-use crate::state::{build_preview_fixture, GameMode, PresenceState, PreviewScenario};
+use crate::state::{
+    build_preview_fixture, normalize_env_name, GameMode, PresenceState, PreviewScenario,
+};
 use crate::telemetry::{
     ActorVitalState, MasterMode, OperatorMode, QuantumState, TelemetryClient,
     TelemetryConnectionState, TelemetrySnapshot,
 };
-use slint::{ComponentHandle, ModelRc, Timer, TimerMode as SlintTimerMode, VecModel};
+use chrono::{DateTime, Local, Utc};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode as SlintTimerMode, VecModel};
 use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
@@ -789,6 +795,325 @@ fn build_session_data(
     }
 }
 
+const MAX_VISIBLE_TRANSACTIONS: usize = 100;
+
+fn format_signed_auec(value: i64) -> String {
+    if value > 0 {
+        format!("+{} aUEC", format_thousands(value))
+    } else if value < 0 {
+        format!("{} aUEC", format_thousands(value))
+    } else {
+        "±0 aUEC".to_string()
+    }
+}
+
+fn format_duration_compact(secs: i64) -> String {
+    let s = secs.max(0);
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else if m > 0 {
+        format!("{m} min")
+    } else {
+        format!("{s} s")
+    }
+}
+
+fn format_local_datetime(ts_unix: i64, lang: Language) -> String {
+    let Some(dt_utc) = DateTime::from_timestamp(ts_unix, 0) else {
+        return String::new();
+    };
+    let local: DateTime<Local> = dt_utc.with_timezone(&Local);
+    if matches!(lang, Language::En) {
+        local.format("%Y-%m-%d %H:%M").to_string()
+    } else {
+        local.format("%d.%m.%Y %H:%M").to_string()
+    }
+}
+
+fn format_local_datetime_sec(ts_unix: i64, lang: Language) -> String {
+    let Some(dt_utc) = DateTime::from_timestamp(ts_unix, 0) else {
+        return String::new();
+    };
+    let local: DateTime<Local> = dt_utc.with_timezone(&Local);
+    if matches!(lang, Language::En) {
+        local.format("%Y-%m-%d %H:%M:%S").to_string()
+    } else {
+        local.format("%d.%m.%Y %H:%M:%S").to_string()
+    }
+}
+
+fn is_session_live(
+    sess: &EconomySession,
+    active_proc: Option<StarCitizenProcess>,
+    tel_connected: bool,
+    now_unix: i64,
+) -> bool {
+    if !tel_connected {
+        return false;
+    }
+    if let Some(p) = active_proc {
+        if sess.sc_pid == p.pid && sess.sc_start_ts == p.start_timestamp() {
+            return true;
+        }
+    }
+    now_unix - sess.last_seen_at_unix <= 60
+}
+
+fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
+    let preferred_or_active = st
+        .log_state
+        .env
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            (!st.config.preferred_env.trim().is_empty())
+                .then_some(st.config.preferred_env.as_str())
+        });
+    let envs = st.economy_store.available_envs(preferred_or_active);
+    let selected_env = if envs.iter().any(|e| e == &st.ledger_selected_env) {
+        st.ledger_selected_env.clone()
+    } else {
+        envs.first()
+            .cloned()
+            .unwrap_or_else(|| "LIVE".to_string())
+    };
+
+    let env_model: Vec<SharedString> = envs.iter().map(|e| SharedString::from(e.as_str())).collect();
+    win.set_ledger_envs(ModelRc::new(VecModel::from(env_model)));
+    win.set_ledger_selected_env(selected_env.clone().into());
+    win.set_ledger_timeframe(st.ledger_timeframe.to_index());
+    win.set_ledger_tx_filter(st.ledger_tx_filter.to_index());
+    win.set_ledger_confirm_clear(st.ledger_confirm_clear);
+
+    let tel_state = st.telemetry.connection_state();
+    let telemetry_ready = st.config.use_telemetry
+        && !matches!(
+            tel_state,
+            TelemetryConnectionState::Disabled
+                | TelemetryConnectionState::MissingPassphrase
+                | TelemetryConnectionState::Unauthenticated
+        );
+    let tel_connected = st.config.use_telemetry && tel_state == TelemetryConnectionState::Connected;
+
+    let now_unix = Utc::now().timestamp();
+    let filtered = st
+        .economy_store
+        .filter_sessions(&selected_env, st.ledger_timeframe, now_unix);
+    let all_env_sessions = st
+        .economy_store
+        .filter_sessions(&selected_env, LedgerTimeframe::All, now_unix);
+
+    if filtered.is_empty() {
+        let empty_chart = render_wealth_chart(&[], lang);
+        win.set_ledger_chart_image(empty_chart.image);
+        win.set_ledger_summary(LedgerSummaryData {
+            has_data: false,
+            telemetry_ready,
+            ..Default::default()
+        });
+        win.set_ledger_sessions(ModelRc::default());
+        win.set_ledger_transactions(ModelRc::default());
+        return;
+    }
+
+    let total_income: i64 = filtered
+        .iter()
+        .map(|s| s.total_income)
+        .fold(0i64, i64::saturating_add);
+    let total_expense: i64 = filtered
+        .iter()
+        .map(|s| s.total_expense)
+        .fold(0i64, i64::saturating_add);
+    let net_delta = total_income.saturating_sub(total_expense);
+    let offline_sum: i64 = filtered
+        .iter()
+        .filter_map(|s| s.offline_delta)
+        .fold(0i64, i64::saturating_add);
+    let current_balance = filtered
+        .last()
+        .or_else(|| all_env_sessions.last())
+        .map(|s| s.end_balance)
+        .unwrap_or(0);
+
+    let single_detail = matches!(st.ledger_timeframe, LedgerTimeframe::CurrentSession)
+        || filtered.len() == 1;
+    let points = build_chart_points(&filtered, single_detail);
+    let chart = render_wealth_chart(&points, lang);
+
+    let (chart_title, chart_subtitle) = match (single_detail, lang) {
+        (true, Language::De) => (
+            "Vermögensverlauf (Session)",
+            "Einzelne Kontostandsänderungen dieser Session",
+        ),
+        (true, Language::Fr) => (
+            "Évolution du solde (Session)",
+            "Variations individuelles du solde sur cette session",
+        ),
+        (true, Language::En) => (
+            "Balance History (Session)",
+            "Individual balance changes within this session",
+        ),
+        (false, Language::De) => (
+            "Vermögensentwicklung über Sessions",
+            "Endstand je Session im gewählten Zeitraum",
+        ),
+        (false, Language::Fr) => (
+            "Évolution du solde entre sessions",
+            "Solde final par session sur la période",
+        ),
+        (false, Language::En) => (
+            "Balance Over Sessions",
+            "Ending balance per session in the selected period",
+        ),
+    };
+
+    let session_count_text = match (filtered.len(), lang) {
+        (1, Language::De) => "1 Session".to_string(),
+        (n, Language::De) => format!("{n} Sessions"),
+        (1, Language::Fr) => "1 session".to_string(),
+        (n, Language::Fr) => format!("{n} sessions"),
+        (1, Language::En) => "1 session".to_string(),
+        (n, Language::En) => format!("{n} sessions"),
+    };
+
+    win.set_ledger_chart_image(chart.image);
+    win.set_ledger_summary(LedgerSummaryData {
+        has_data: true,
+        telemetry_ready,
+        current_balance_text: format!("{} aUEC", format_thousands(current_balance)).into(),
+        net_delta_text: format_signed_auec(net_delta).into(),
+        net_positive: net_delta > 0,
+        net_negative: net_delta < 0,
+        total_income_text: format!("+{} aUEC", format_thousands(total_income)).into(),
+        total_expense_text: if total_expense > 0 {
+            format!("-{} aUEC", format_thousands(total_expense))
+        } else {
+            "0 aUEC".to_string()
+        }
+        .into(),
+        has_offline_delta: offline_sum != 0,
+        offline_delta_text: format_signed_auec(offline_sum).into(),
+        session_count_text: format!("({session_count_text})").into(),
+        chart_title: chart_title.into(),
+        chart_subtitle: chart_subtitle.into(),
+        chart_y_max: chart.y_max_label.into(),
+        chart_y_mid: chart.y_mid_label.into(),
+        chart_y_min: chart.y_min_label.into(),
+        chart_x_start: chart.x_start_label.into(),
+        chart_x_mid: chart.x_mid_label.into(),
+        chart_x_end: chart.x_end_label.into(),
+        has_offline_jump: chart.has_offline_jump,
+    });
+
+    // Session bars scaled relative to the largest income/expense bar in view.
+    let max_bar = filtered
+        .iter()
+        .map(|s| s.total_income.max(s.total_expense))
+        .max()
+        .unwrap_or(0)
+        .max(1) as f32;
+
+    let session_items: Vec<LedgerSessionItem> = filtered
+        .iter()
+        .rev()
+        .map(|s| {
+            let net = s.net_delta();
+            let tx_count = s.transactions.len();
+            let tx_count_text = match (tx_count, lang) {
+                (0, _) => String::new(),
+                (1, Language::De) => "1 Buchung".to_string(),
+                (n, Language::De) => format!("{n} Buchungen"),
+                (1, Language::Fr) => "1 op.".to_string(),
+                (n, Language::Fr) => format!("{n} op."),
+                (1, Language::En) => "1 entry".to_string(),
+                (n, Language::En) => format!("{n} entries"),
+            };
+            LedgerSessionItem {
+                date_label: format_local_datetime(s.started_at_unix, lang).into(),
+                duration_label: format_duration_compact(s.duration_secs()).into(),
+                is_live: is_session_live(s, st.active_proc, tel_connected, now_unix),
+                balance_range_text: format!(
+                    "{} -> {} aUEC",
+                    format_thousands(s.start_balance),
+                    format_thousands(s.end_balance)
+                )
+                .into(),
+                net_text: format_signed_auec(net).into(),
+                net_positive: net > 0,
+                net_negative: net < 0,
+                income_text: if s.total_income > 0 {
+                    format!("+{} aUEC", format_thousands(s.total_income))
+                } else {
+                    "0 aUEC".to_string()
+                }
+                .into(),
+                income_ratio: (s.total_income as f32 / max_bar).clamp(0.0, 1.0),
+                expense_text: if s.total_expense > 0 {
+                    format!("-{} aUEC", format_thousands(s.total_expense))
+                } else {
+                    "0 aUEC".to_string()
+                }
+                .into(),
+                expense_ratio: (s.total_expense as f32 / max_bar).clamp(0.0, 1.0),
+                has_offline_delta: s.offline_delta.is_some_and(|d| d != 0),
+                offline_delta_text: s
+                    .offline_delta
+                    .map(format_signed_auec)
+                    .unwrap_or_default()
+                    .into(),
+                tx_count_text: tx_count_text.into(),
+            }
+        })
+        .collect();
+    win.set_ledger_sessions(ModelRc::new(VecModel::from(session_items)));
+
+    // Transactions newest first, filtered and capped for responsiveness.
+    let mut tx_items = Vec::new();
+    'outer: for s in filtered.iter().rev() {
+        for tx in s.transactions.iter().rev() {
+            match st.ledger_tx_filter {
+                TxFilter::IncomeOnly if tx.delta <= 0 => continue,
+                TxFilter::ExpenseOnly if tx.delta >= 0 => continue,
+                _ => {}
+            }
+            let mut ctx_parts = Vec::new();
+            if let Some(ref c) = tx.contract {
+                if !c.trim().is_empty() {
+                    ctx_parts.push(c.trim().to_string());
+                }
+            }
+            if let Some(ref act) = tx.activity {
+                if !act.trim().is_empty() {
+                    ctx_parts.push(act.trim().to_string());
+                }
+            }
+            if let Some(ref loc) = tx.location {
+                if !loc.trim().is_empty() {
+                    ctx_parts.push(loc.trim().to_string());
+                }
+            }
+            if let Some(ref ship) = tx.ship {
+                if !ship.trim().is_empty() {
+                    ctx_parts.push(ship.trim().to_string());
+                }
+            }
+            tx_items.push(LedgerTransactionItem {
+                delta_text: format_signed_auec(tx.delta).into(),
+                is_income: tx.delta > 0,
+                balance_after_text: format!("{} aUEC", format_thousands(tx.balance_after)).into(),
+                context_text: ctx_parts.join(" • ").into(),
+                timestamp_text: format_local_datetime_sec(tx.timestamp_unix, lang).into(),
+            });
+            if tx_items.len() >= MAX_VISIBLE_TRANSACTIONS {
+                break 'outer;
+            }
+        }
+    }
+    win.set_ledger_transactions(ModelRc::new(VecModel::from(tx_items)));
+}
+
 struct MainAppState {
     config: Config,
     config_mtime: Option<SystemTime>,
@@ -796,6 +1121,13 @@ struct MainAppState {
     log_watcher: LogWatcher,
     log_state: PresenceState,
     bp_history: Vec<BlueprintEvent>,
+    economy_store: EconomyStore,
+    economy_mtime: Option<SystemTime>,
+    active_proc: Option<StarCitizenProcess>,
+    ledger_selected_env: String,
+    ledger_timeframe: LedgerTimeframe,
+    ledger_tx_filter: TxFilter,
+    ledger_confirm_clear: bool,
     tick: u32,
 }
 
@@ -820,6 +1152,20 @@ impl MainAppState {
             apply_log_line(&mut log_state, line);
         }
         let bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+        let economy_store = EconomyStore::load_default();
+        let economy_mtime = fs::metadata(economy_store.path())
+            .and_then(|m| m.modified())
+            .ok();
+        let active_proc = find_star_citizen_process();
+        let initial_env = log_state
+            .env
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                (!config.preferred_env.trim().is_empty()).then_some(config.preferred_env.as_str())
+            })
+            .map(normalize_env_name)
+            .unwrap_or_else(|| "LIVE".to_string());
 
         Self {
             config,
@@ -828,7 +1174,23 @@ impl MainAppState {
             log_watcher,
             log_state,
             bp_history,
+            economy_store,
+            economy_mtime,
+            active_proc,
+            ledger_selected_env: initial_env,
+            ledger_timeframe: LedgerTimeframe::All,
+            ledger_tx_filter: TxFilter::All,
+            ledger_confirm_clear: false,
             tick: 0,
+        }
+    }
+
+    fn reload_economy_if_changed(&mut self, force: bool) {
+        let path = self.economy_store.path().to_path_buf();
+        let cur_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if force || cur_mtime != self.economy_mtime {
+            self.economy_mtime = cur_mtime;
+            self.economy_store = EconomyStore::load_from(path);
         }
     }
 
@@ -997,6 +1359,9 @@ fn sync_main_window(win: &MainWindow, st: &MainAppState, icons: &IconCache) {
     };
     win.set_bp_count_label(count_label.into());
     win.set_bp_history(ModelRc::new(VecModel::from(bp_items)));
+
+    // Ledger / Bilanz
+    sync_ledger_ui(win, st, lang);
 }
 
 pub fn run_main_window(initial_tab: i32) {
@@ -1006,7 +1371,7 @@ pub fn run_main_window(initial_tab: i32) {
     let Ok(win) = MainWindow::new() else {
         return;
     };
-    win.set_active_tab(initial_tab.clamp(0, 1));
+    win.set_active_tab(initial_tab.clamp(0, 2));
 
     let icons = Rc::new(IconCache::load());
     let state = Rc::new(RefCell::new(MainAppState::new()));
@@ -1064,6 +1429,79 @@ pub fn run_main_window(initial_tab: i32) {
             }
         });
     }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_select_ledger_env(move |env_str| {
+            let mut st = st_rc.borrow_mut();
+            st.ledger_selected_env = normalize_env_name(env_str.as_str());
+            st.ledger_confirm_clear = false;
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_select_ledger_timeframe(move |idx| {
+            let mut st = st_rc.borrow_mut();
+            st.ledger_timeframe = LedgerTimeframe::from_index(idx);
+            st.ledger_confirm_clear = false;
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_select_ledger_tx_filter(move |idx| {
+            let mut st = st_rc.borrow_mut();
+            st.ledger_tx_filter = TxFilter::from_index(idx);
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_refresh_ledger(move || {
+            let mut st = st_rc.borrow_mut();
+            st.ledger_confirm_clear = false;
+            st.active_proc = find_star_citizen_process();
+            st.reload_economy_if_changed(true);
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_clear_ledger_env(move || {
+            let mut st = st_rc.borrow_mut();
+            if !st.ledger_confirm_clear {
+                st.ledger_confirm_clear = true;
+            } else {
+                let target_env = st.ledger_selected_env.clone();
+                let _ = st.economy_store.clear_env(&target_env);
+                st.economy_mtime = fs::metadata(st.economy_store.path())
+                    .and_then(|m| m.modified())
+                    .ok();
+                st.ledger_confirm_clear = false;
+            }
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
 
     let timer = Timer::default();
     {
@@ -1089,6 +1527,8 @@ pub fn run_main_window(initial_tab: i32) {
                     if st.tick % 5 == 0 {
                         st.poll_log();
                         st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+                        st.active_proc = find_star_citizen_process();
+                        st.reload_economy_if_changed(false);
                     }
                 }
                 sync_main_window(&w, &st_rc.borrow(), &icons_rc);
