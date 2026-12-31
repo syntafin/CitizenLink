@@ -1,3 +1,8 @@
+#[cfg(not(test))]
+use crate::config;
+#[cfg(not(test))]
+use crate::log_watcher::find_star_citizen_process;
+use crate::log_watcher::StarCitizenProcess;
 use sc_telemetry_client::{
     connect, list_triggerable_actions, retry_delay, service_client, ClientError, ContractLatch,
     Passphrase, BACKOFF_MIN,
@@ -9,6 +14,11 @@ use sc_telemetry_proto::v1::{
     TelemetryStreamRequest, TelemetryStreamResponse, VehicleComponentDeploymentState,
     VehicleMasterMode, VehicleType,
 };
+use serde::{Deserialize, Serialize};
+use std::fs;
+#[cfg(not(test))]
+use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -17,6 +27,8 @@ use tokio::sync::Notify;
 
 pub const DEFAULT_TELEMETRY_PORT: u16 = 2942;
 const STALE_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(not(test))]
+const SESSION_ECONOMY_FILE_NAME: &str = "session_economy.json";
 
 // --- Normalisierte Domänen-Typen ---
 
@@ -981,12 +993,72 @@ fn set_conn_state(slot: &Mutex<TelemetryConnectionState>, state: TelemetryConnec
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedSessionEconomy {
+    sc_pid: u32,
+    sc_start_ts: Option<i64>,
+    initial_uec_balance: i64,
+}
+
+#[cfg(not(test))]
+fn session_economy_path() -> Option<PathBuf> {
+    config::appdata_dir().map(|dir| dir.join(SESSION_ECONOMY_FILE_NAME))
+}
+
+fn resolve_or_store_session_baseline_at(
+    path: &Path,
+    proc_info: StarCitizenProcess,
+    current_balance: i64,
+) -> i64 {
+    let sc_start_ts = proc_info.start_timestamp();
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(saved) = serde_json::from_str::<PersistedSessionEconomy>(&raw) {
+            if saved.sc_pid == proc_info.pid
+                && saved.sc_start_ts == sc_start_ts
+                && saved.initial_uec_balance > 0
+            {
+                return saved.initial_uec_balance;
+            }
+        }
+    }
+
+    let record = PersistedSessionEconomy {
+        sc_pid: proc_info.pid,
+        sc_start_ts,
+        initial_uec_balance: current_balance,
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&record) {
+        let _ = fs::write(path, serialized);
+    }
+    current_balance
+}
+
+fn resolve_session_uec_baseline(
+    current_balance: i64,
+    in_memory_baseline: &mut Option<i64>,
+) -> i64 {
+    #[cfg(not(test))]
+    if let (Some(path), Some(proc_info)) = (session_economy_path(), find_star_citizen_process()) {
+        let baseline = resolve_or_store_session_baseline_at(&path, proc_info, current_balance);
+        *in_memory_baseline = Some(baseline);
+        return baseline;
+    }
+
+    *in_memory_baseline.get_or_insert(current_balance)
+}
+
 enum SessionOutcome {
     Interrupted,
     Unauthenticated,
     Ended,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_lossless_session(
     addr: &str,
     passphrase: &Passphrase,
@@ -995,6 +1067,7 @@ async fn run_lossless_session(
     wake: &Notify,
     connection_state: &Mutex<TelemetryConnectionState>,
     snapshot: &Mutex<Option<TelemetrySnapshot>>,
+    session_initial_uec: &mut Option<i64>,
 ) -> SessionOutcome {
     let link = tokio::select! {
         biased;
@@ -1059,6 +1132,7 @@ async fn run_lossless_session(
     let mut local_state = TelemetrySnapshot::default();
     let mut contract_latch = ContractLatch::default();
     let mut last_sequence: Option<u64> = None;
+    let mut baseline_resolved = false;
 
     // Verlustfreie Verarbeitung jedes einzelnen gRPC-Frames (kein watch-Channel-Overwrite)
     loop {
@@ -1084,6 +1158,16 @@ async fn run_lossless_session(
                         if is_new {
                             last_sequence = seq;
                             local_state.apply_frame(&frame, &mut contract_latch);
+                            if !baseline_resolved {
+                                if let Some(cur_balance) = local_state.uec_balance {
+                                    let baseline = resolve_session_uec_baseline(
+                                        cur_balance,
+                                        session_initial_uec,
+                                    );
+                                    local_state.initial_uec_balance = Some(baseline);
+                                    baseline_resolved = true;
+                                }
+                            }
                         } else {
                             local_state.updated_at = Instant::now();
                         }
@@ -1152,6 +1236,7 @@ async fn run_telemetry_supervisor(
 
         let addr = format!("127.0.0.1:{}", cfg.port);
         let mut attempt: u32 = 0;
+        let mut session_initial_uec: Option<i64> = None;
 
         while !shutdown.load(Ordering::SeqCst) && !config_dirty.load(Ordering::SeqCst) {
             set_conn_state(&connection_state, TelemetryConnectionState::Connecting);
@@ -1165,6 +1250,7 @@ async fn run_telemetry_supervisor(
                 &wake,
                 &connection_state,
                 &snapshot,
+                &mut session_initial_uec,
             )
             .await
             {
@@ -1685,5 +1771,37 @@ mod tests {
         snap.apply_frame(&frontend, &mut latch);
         assert!(snap.vehicle.is_none());
         assert!(snap.last_vehicle.is_none());
+    }
+
+    #[test]
+    fn persisted_session_uec_baseline_survives_reopen_and_resets_on_new_sc_process() {
+        let tmp = std::env::temp_dir().join(format!(
+            "citizenlink_session_economy_test_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+
+        let proc_a = StarCitizenProcess {
+            pid: 41508,
+            start_time: Some(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+        };
+
+        // Erster Prozess (z. B. Tray) speichert Start-Kontostand der Session
+        let b1 = resolve_or_store_session_baseline_at(&tmp, proc_a, 13_000_000);
+        assert_eq!(b1, 13_000_000);
+
+        // Dashboard-Fenster wird nach Verkäufen neu geöffnet -> übernimmt alten Start-Kontostand
+        let b2 = resolve_or_store_session_baseline_at(&tmp, proc_a, 13_379_015);
+        assert_eq!(b2, 13_000_000);
+
+        // Neue Star-Citizen-Session (neue PID / Startzeit) -> frische Baseline
+        let proc_b = StarCitizenProcess {
+            pid: 51200,
+            start_time: Some(std::time::UNIX_EPOCH + Duration::from_secs(1_700_010_000)),
+        };
+        let b3 = resolve_or_store_session_baseline_at(&tmp, proc_b, 13_379_015);
+        assert_eq!(b3, 13_379_015);
+
+        let _ = fs::remove_file(&tmp);
     }
 }
