@@ -8,8 +8,23 @@ const GITHUB_REPO: &str = "syntafin/CitizenLink";
 const LEGACY_GITHUB_REPO: &str = "syntafin/starcitizen-rpc";
 pub const CURRENT_VERSION: &str = match option_env!("APP_VERSION") {
     Some(v) if !v.is_empty() => v,
-    _ => env!("CARGO_PKG_VERSION"),
+    _ => match option_env!("EFFECTIVE_APP_VERSION") {
+        Some(v) if !v.is_empty() => v,
+        _ => env!("CARGO_PKG_VERSION"),
+    },
 };
+
+pub fn normalize_version_str(raw: &str) -> &str {
+    raw.trim().trim_start_matches('v')
+}
+
+pub fn normalized_version() -> &'static str {
+    normalize_version_str(CURRENT_VERSION)
+}
+
+pub fn display_version() -> String {
+    format!("v{}", normalized_version())
+}
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
@@ -70,10 +85,10 @@ pub fn check_and_update() -> Result<UpdateResult, String> {
 
     let remote_ver = parse_semver(&release.tag_name)
         .ok_or_else(|| format!("Ungültiges Release-Tag: {}", release.tag_name))?;
-    let local_ver = parse_semver(CURRENT_VERSION).unwrap_or((0, 0, 0));
+    let local_ver = parse_semver(normalized_version()).unwrap_or((0, 0, 0));
 
     if remote_ver <= local_ver {
-        return Ok(UpdateResult::UpToDate(CURRENT_VERSION.to_string()));
+        return Ok(UpdateResult::UpToDate(normalized_version().to_string()));
     }
 
     let asset = release
@@ -110,7 +125,7 @@ pub fn check_and_update() -> Result<UpdateResult, String> {
 
     if is_same_as_current_exe(&tmp_path) {
         let _ = std::fs::remove_file(&tmp_path);
-        return Ok(UpdateResult::UpToDate(CURRENT_VERSION.to_string()));
+        return Ok(UpdateResult::UpToDate(normalized_version().to_string()));
     }
 
     self_replace::self_replace(&tmp_path)
@@ -118,7 +133,7 @@ pub fn check_and_update() -> Result<UpdateResult, String> {
     let _ = std::fs::remove_file(&tmp_path);
 
     Ok(UpdateResult::Updated {
-        from: CURRENT_VERSION.to_string(),
+        from: normalized_version().to_string(),
         to: release.tag_name,
     })
 }
@@ -185,5 +200,14 @@ mod tests {
         assert_eq!(parse_semver("v0.1.0"), Some((0, 1, 0)));
         assert_eq!(parse_semver("0.2.1"), Some((0, 2, 1)));
         assert!(parse_semver("v0.2.0").unwrap() > parse_semver("0.1.9").unwrap());
+    }
+
+    #[test]
+    fn normalizes_and_formats_version() {
+        assert_eq!(normalize_version_str("v0.6.2"), "0.6.2");
+        assert_eq!(normalize_version_str("0.6.2"), "0.6.2");
+        assert_eq!(normalize_version_str(" v0.6.2 "), "0.6.2");
+        assert_eq!(display_version(), format!("v{}", normalized_version()));
+        assert!(!display_version().starts_with("vv"));
     }
 }

@@ -1198,13 +1198,24 @@ pub fn open_url_in_browser(url: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op_w: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let url_w: Vec<u16> = OsStr::new(trimmed).encode_wide().chain(Some(0)).collect();
+        unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op_w.as_ptr(),
+                url_w.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
 }
 

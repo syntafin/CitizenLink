@@ -17,7 +17,7 @@
       <img src="https://img.shields.io/github/downloads/syntafin/CitizenLink/total?style=flat-square&label=Downloads&color=22a559" alt="Total Downloads" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-5c6bc0?style=flat-square" alt="Platform: Windows x64" />
-    <img src="https://img.shields.io/badge/Star%20Citizen%20SDK-5.0.4-38bdf8?style=flat-square" alt="Star Citizen SDK 5.0.4" />
+    <img src="https://img.shields.io/badge/Star%20Citizen%20SDK-5.0.5-38bdf8?style=flat-square" alt="Star Citizen SDK 5.0.5" />
     <a href="LICENSE">
       <img src="https://img.shields.io/github/license/syntafin/CitizenLink?style=flat-square&color=181a20" alt="License: GPLv3" />
     </a>
@@ -79,7 +79,7 @@ When live telemetry detects that your character is **Incapacitated**, CitizenLin
 Active alerts can also auto-resolve once you are revived or respawn.
 
 ### Blueprint Tracker &amp; Optional API Forwarding
-CitizenLink automatically detects blueprint drops from Star Citizen and keeps a local history in the **Blueprints** tab of the main app. If you want to share drops with your Org or an external tracker, you can optionally configure **Discord Webhooks** or **Custom HTTP APIs** under **Settings → Blueprints** (opt-in; see [docs/BLUEPRINT_API.md](docs/BLUEPRINT_API.md)).
+CitizenLink automatically detects blueprint drops from Star Citizen and keeps a local history with localized timestamps in the **Blueprints** tab of the main app. Clicking **Recipe &amp; Info** on an entry loads crafting materials, craft time, and dismantle returns on demand from the [Star Citizen Wiki API](https://api.star-citizen.wiki) (fetched only when opened and cached locally in `%APPDATA%\CitizenLink\blueprint_info_cache.json`), alongside quick links to **SC Wiki DB**, **Star Citizen Tools**, and **SCMDB** (auto-copying the blueprint name for SCMDB). If you want to share drops with your Org or an external tracker, you can optionally configure **Discord Webhooks** or **Custom HTTP APIs** under **Settings → Blueprints** (opt-in; see [docs/BLUEPRINT_API.md](docs/BLUEPRINT_API.md)).
 
 ### Works Out of the Box + Optional Official Live Telemetry
 CitizenLink works immediately by reading Star Citizen's `Game.log`, and automatically upgrades to richer real-time data as soon as you enable CIG's official local telemetry stream. If telemetry is turned off or unavailable, it seamlessly falls back to `Game.log`.
@@ -260,7 +260,7 @@ cargo test --locked
 | `src/discord.rs` | Discord IPC client wrapper |
 | `src/i18n.rs` | Multi-language strings (`de`, `en`, `fr`) and Windows locale detection |
 | `src/alerts.rs` | Downed alert trigger, Discord Webhook / Custom HTTP / Web Portal dispatch, and auto-resolve |
-| `src/blueprints.rs` | Blueprint log parser, local history store, and optional webhook/API dispatcher |
+| `src/blueprints.rs` | Blueprint log parser, local history store, on-demand Star Citizen Wiki API recipe lookup/cache, info-site links, and optional webhook/API dispatcher |
 | `src/downed_ui.rs` | Always-on-top `Slint` popup window for confirming and sending distress alerts |
 | `src/telemetry.rs` | Local HTTP/2 gRPC + Protobuf client for Star Citizen telemetry |
 | `src/telemetry_setup.rs` | Inspects and configures `user.cfg` for Star Citizen telemetry |
@@ -294,7 +294,7 @@ The compiled binary is written to `target\x86_64-pc-windows-msvc\release\citizen
 ```powershell
 New-Item -ItemType Directory -Force -Path target\release | Out-Null
 Copy-Item target\x86_64-pc-windows-msvc\release\citizenlink.exe target\release\citizenlink.exe -Force
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.3.0" installer.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.6.2" installer.iss
 ```
 
 The installer is output to `dist\CitizenLink-Setup.exe`.

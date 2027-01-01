@@ -343,7 +343,7 @@ impl TrayApp {
         let status_item = MenuItem::new(
             format!(
                 "CitizenLink v{} • {}",
-                updater::CURRENT_VERSION,
+                updater::normalized_version(),
                 tr.tray_active
             ),
             false,
@@ -413,7 +413,7 @@ impl TrayApp {
             && !config::is_presence_paused();
         self.status_item.set_text(format!(
             "CitizenLink v{} • {}",
-            updater::CURRENT_VERSION,
+            updater::normalized_version(),
             if is_active { tr.tray_active } else { tr.tray_paused }
         ));
         self.sync_show_hide_label();
@@ -493,7 +493,7 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 let tr = self.lang.strings();
                 self.status_item.set_text(format!(
                     "CitizenLink v{} • {}",
-                    updater::CURRENT_VERSION,
+                    updater::normalized_version(),
                     if is_active { tr.tray_active } else { tr.tray_paused }
                 ));
                 return;

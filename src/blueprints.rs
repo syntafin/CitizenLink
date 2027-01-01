@@ -12,6 +12,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 const HISTORY_FILE_NAME: &str = "blueprints.json";
+const INFO_CACHE_FILE_NAME: &str = "blueprint_info_cache.json";
+const INFO_CACHE_FOUND_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+const INFO_CACHE_NOT_FOUND_TTL_SECS: i64 = 24 * 60 * 60;
 const MAX_HISTORY_ENTRIES: usize = 500;
 const DISCORD_WEBHOOK_AVATAR_URL: &str =
     "https://raw.githubusercontent.com/syntafin/CitizenLink/main/images/app_icon.png";
@@ -241,10 +244,24 @@ impl BlueprintEvent {
         }
     }
 
-    pub fn formatted_local_time(&self) -> String {
-        if let Ok(dt) = DateTime::parse_from_rfc3339(&self.timestamp_utc) {
-            let local: DateTime<Local> = dt.with_timezone(&Local);
-            return local.format("%d.%m.%Y %H:%M:%S").to_string();
+    pub fn formatted_local_time_for(&self, lang: Language) -> String {
+        let parsed = DateTime::parse_from_rfc3339(&self.timestamp_utc)
+            .map(|dt| dt.with_timezone(&Local))
+            .or_else(|_| {
+                if self.timestamp_unix > 0 {
+                    DateTime::from_timestamp(self.timestamp_unix, 0)
+                        .map(|dt| dt.with_timezone(&Local))
+                        .ok_or(())
+                } else {
+                    Err(())
+                }
+            });
+        if let Ok(local) = parsed {
+            return if matches!(lang, Language::En) {
+                local.format("%Y-%m-%d %H:%M").to_string()
+            } else {
+                local.format("%d.%m.%Y %H:%M").to_string()
+            };
         }
         self.timestamp_utc.clone()
     }
@@ -749,6 +766,391 @@ pub fn dispatch_event_to_enabled_endpoints(
         .collect()
 }
 
+// --- Info-Seiten-Links & Rezept-Lookup (api.star-citizen.wiki) ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlueprintInfoSite {
+    ScWikiDb,
+    StarCitizenTools,
+    Scmdb,
+}
+
+impl BlueprintInfoSite {
+    pub fn from_index(idx: i32) -> Option<Self> {
+        match idx {
+            0 => Some(Self::ScWikiDb),
+            1 => Some(Self::StarCitizenTools),
+            2 => Some(Self::Scmdb),
+            _ => None,
+        }
+    }
+}
+
+pub fn encode_url_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+pub fn build_info_site_url(
+    site: BlueprintInfoSite,
+    blueprint_name: &str,
+    direct_wiki_db_url: Option<&str>,
+) -> String {
+    let trimmed = blueprint_name.trim();
+    match site {
+        BlueprintInfoSite::ScWikiDb => {
+            if let Some(url) = direct_wiki_db_url
+                .map(str::trim)
+                .filter(|u| u.starts_with("https://"))
+            {
+                return url.to_string();
+            }
+            format!(
+                "https://api.star-citizen.wiki/blueprints?filter[query]={}",
+                encode_url_component(trimmed)
+            )
+        }
+        BlueprintInfoSite::StarCitizenTools => format!(
+            "https://starcitizen.tools/index.php?search={}",
+            encode_url_component(trimmed)
+        ),
+        BlueprintInfoSite::Scmdb => "https://scmdb.net/".to_string(),
+    }
+}
+
+pub fn site_needs_clipboard_copy(site: BlueprintInfoSite) -> bool {
+    matches!(site, BlueprintInfoSite::Scmdb)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlueprintIngredient {
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub quantity_scu: Option<f64>,
+    #[serde(default)]
+    pub quantity: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlueprintRecipeInfo {
+    pub output_name: String,
+    #[serde(default)]
+    pub category_label: Option<String>,
+    #[serde(default)]
+    pub craft_time_seconds: Option<u64>,
+    #[serde(default)]
+    pub craft_time_label: Option<String>,
+    #[serde(default)]
+    pub web_url: Option<String>,
+    #[serde(default)]
+    pub game_version: Option<String>,
+    #[serde(default)]
+    pub ingredients: Vec<BlueprintIngredient>,
+    #[serde(default)]
+    pub dismantle_returns: Vec<BlueprintIngredient>,
+}
+
+fn format_scu(value: f64) -> String {
+    let formatted = format!("{value:.4}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_ingredient_list(items: &[BlueprintIngredient]) -> String {
+    items
+        .iter()
+        .filter(|item| !item.name.trim().is_empty())
+        .map(|item| {
+            let name = item.name.trim();
+            if let Some(scu) = item.quantity_scu.filter(|&v| v > 0.0) {
+                format!("{} SCU {name}", format_scu(scu))
+            } else if let Some(qty) = item.quantity.filter(|&v| v > 0) {
+                format!("{qty}× {name}")
+            } else {
+                name.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" • ")
+}
+
+impl BlueprintRecipeInfo {
+    pub fn format_ingredients(&self) -> String {
+        format_ingredient_list(&self.ingredients)
+    }
+
+    pub fn format_dismantle(&self) -> String {
+        format_ingredient_list(&self.dismantle_returns)
+    }
+
+    pub fn format_craft_time(&self, _lang: Language) -> String {
+        if let Some(secs) = self.craft_time_seconds.filter(|&s| s > 0) {
+            let hours = secs / 3600;
+            let mins = (secs % 3600) / 60;
+            let rem_secs = secs % 60;
+            let mut parts = Vec::new();
+            if hours > 0 {
+                parts.push(format!("{hours} h"));
+            }
+            if mins > 0 {
+                parts.push(format!("{mins} min"));
+            }
+            if rem_secs > 0 || parts.is_empty() {
+                parts.push(format!("{rem_secs} s"));
+            }
+            return parts.join(" ");
+        }
+        self.craft_time_label
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+pub fn normalize_blueprint_lookup_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn normalize_alnum_key(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_space = true;
+    for ch in name.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct WikiBlueprintsResponse {
+    #[serde(default)]
+    data: Vec<WikiBlueprintItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WikiBlueprintItem {
+    #[serde(default)]
+    output_name: String,
+    #[serde(default)]
+    craft_time_seconds: Option<u64>,
+    #[serde(default)]
+    craft_time_label: Option<String>,
+    #[serde(default)]
+    web_url: Option<String>,
+    #[serde(default)]
+    game_version: Option<String>,
+    #[serde(default)]
+    output: Option<WikiBlueprintOutput>,
+    #[serde(default)]
+    ingredients: Vec<BlueprintIngredient>,
+    #[serde(default)]
+    dismantle_returns: Vec<BlueprintIngredient>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WikiBlueprintOutput {
+    #[serde(default)]
+    type_label: Option<String>,
+}
+
+impl From<WikiBlueprintItem> for BlueprintRecipeInfo {
+    fn from(item: WikiBlueprintItem) -> Self {
+        Self {
+            output_name: item.output_name,
+            category_label: item.output.and_then(|o| o.type_label),
+            craft_time_seconds: item.craft_time_seconds,
+            craft_time_label: item.craft_time_label,
+            web_url: item.web_url,
+            game_version: item.game_version,
+            ingredients: item.ingredients,
+            dismantle_returns: item.dismantle_returns,
+        }
+    }
+}
+
+pub fn parse_wiki_api_blueprints_response(
+    json_str: &str,
+    query_name: &str,
+) -> Result<Option<BlueprintRecipeInfo>, String> {
+    let parsed: WikiBlueprintsResponse = serde_json::from_str(json_str)
+        .map_err(|e| format!("Ungültige Wiki-API-Antwort: {e}"))?;
+
+    if parsed.data.is_empty() {
+        return Ok(None);
+    }
+
+    let query_trimmed = query_name.trim();
+    let query_alnum = normalize_alnum_key(query_trimmed);
+
+    let best_idx = parsed
+        .data
+        .iter()
+        .position(|item| item.output_name.trim().eq_ignore_ascii_case(query_trimmed))
+        .or_else(|| {
+            if query_alnum.is_empty() {
+                None
+            } else {
+                parsed
+                    .data
+                    .iter()
+                    .position(|item| normalize_alnum_key(&item.output_name) == query_alnum)
+            }
+        })
+        .or_else(|| (parsed.data.len() == 1).then_some(0))
+        .or_else(|| {
+            if query_alnum.is_empty() {
+                return None;
+            }
+            parsed
+                .data
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    let cand = normalize_alnum_key(&item.output_name);
+                    if cand.contains(&query_alnum) || query_alnum.contains(&cand) {
+                        Some((idx, cand.len().abs_diff(query_alnum.len())))
+                    } else {
+                        None
+                    }
+                })
+                .min_by_key(|&(_, diff)| diff)
+                .map(|(idx, _)| idx)
+        });
+
+    Ok(best_idx.map(|idx| {
+        let item = parsed.data.into_iter().nth(idx).unwrap();
+        BlueprintRecipeInfo::from(item)
+    }))
+}
+
+pub fn fetch_blueprint_recipe(name: &str) -> Result<Option<BlueprintRecipeInfo>, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let url = format!(
+        "https://api.star-citizen.wiki/api/blueprints?filter[query]={}&page[size]=10",
+        encode_url_component(trimmed)
+    );
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+
+    let resp = agent
+        .get(&url)
+        .set("Accept", "application/json")
+        .set("User-Agent", "CitizenLink")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("HTTP {code}"),
+            ureq::Error::Transport(t) => t.to_string(),
+        })?;
+
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("Antwort konnte nicht gelesen werden: {e}"))?;
+
+    parse_wiki_api_blueprints_response(&body, trimmed)
+}
+
+pub fn info_cache_file_path() -> PathBuf {
+    crate::config::appdata_dir()
+        .map(|dir| dir.join(INFO_CACHE_FILE_NAME))
+        .unwrap_or_else(|| PathBuf::from(INFO_CACHE_FILE_NAME))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedBlueprintEntry {
+    fetched_at_unix: i64,
+    #[serde(default)]
+    recipe: Option<BlueprintRecipeInfo>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BlueprintInfoCache {
+    path: PathBuf,
+    entries: HashMap<String, CachedBlueprintEntry>,
+}
+
+impl BlueprintInfoCache {
+    pub fn load_default() -> Self {
+        Self::load_from(info_cache_file_path())
+    }
+
+    pub fn load_from(path: PathBuf) -> Self {
+        let entries = fs::read_to_string(&path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<HashMap<String, CachedBlueprintEntry>>(&content).ok())
+            .unwrap_or_default();
+        Self { path, entries }
+    }
+
+    pub fn get_fresh(&self, name: &str, now_unix: i64) -> Option<&Option<BlueprintRecipeInfo>> {
+        let key = normalize_blueprint_lookup_key(name);
+        let entry = self.entries.get(&key)?;
+        let ttl = if entry.recipe.is_some() {
+            INFO_CACHE_FOUND_TTL_SECS
+        } else {
+            INFO_CACHE_NOT_FOUND_TTL_SECS
+        };
+        if now_unix.saturating_sub(entry.fetched_at_unix) < ttl {
+            Some(&entry.recipe)
+        } else {
+            None
+        }
+    }
+
+    pub fn insert_and_save(&mut self, name: &str, recipe: Option<BlueprintRecipeInfo>, now_unix: i64) {
+        let key = normalize_blueprint_lookup_key(name);
+        if key.is_empty() {
+            return;
+        }
+        self.entries.insert(
+            key,
+            CachedBlueprintEntry {
+                fetched_at_unix: now_unix,
+                recipe,
+            },
+        );
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&self.entries) {
+            let _ = fs::write(&self.path, json);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,5 +1220,127 @@ mod tests {
         assert!(payload.get("system").is_none());
         assert!(payload.get("location").is_none());
         assert!(payload.get("shard").is_none());
+    }
+
+    #[test]
+    fn formats_blueprint_local_time_by_language() {
+        let ev = BlueprintEvent {
+            event_key: "k".to_string(),
+            name: "Strata Helmet Levski Edition".to_string(),
+            timestamp_utc: "2026-12-19T16:12:14.131Z".to_string(),
+            timestamp_unix: 1797696734,
+            notification_id: Some(235),
+            player_name: None,
+            env: None,
+            build: None,
+            system: None,
+            location: None,
+            region: None,
+            shard: None,
+            raw_notification: String::new(),
+            api_dispatched: false,
+        };
+        let de = ev.formatted_local_time_for(Language::De);
+        let fr = ev.formatted_local_time_for(Language::Fr);
+        let en = ev.formatted_local_time_for(Language::En);
+        assert!(!de.contains('T') && !de.contains('Z'));
+        assert!(de.contains('.') && de.contains(':'));
+        assert_eq!(de, fr);
+        assert!(!en.contains('T') && !en.contains('Z'));
+        assert!(en.contains('-') && en.contains(':'));
+    }
+
+    #[test]
+    fn builds_info_site_urls_and_encodes_query() {
+        assert_eq!(
+            encode_url_component("Strata Helmet (Levski)"),
+            "Strata%20Helmet%20%28Levski%29"
+        );
+        assert_eq!(
+            build_info_site_url(BlueprintInfoSite::ScWikiDb, "Strata Helmet", None),
+            "https://api.star-citizen.wiki/blueprints?filter[query]=Strata%20Helmet"
+        );
+        assert_eq!(
+            build_info_site_url(
+                BlueprintInfoSite::ScWikiDb,
+                "Strata Helmet",
+                Some("https://api.star-citizen.wiki/blueprints/strata-helmet-levski-edition")
+            ),
+            "https://api.star-citizen.wiki/blueprints/strata-helmet-levski-edition"
+        );
+        assert_eq!(
+            build_info_site_url(BlueprintInfoSite::StarCitizenTools, "Strata Helmet", None),
+            "https://starcitizen.tools/index.php?search=Strata%20Helmet"
+        );
+        assert_eq!(
+            build_info_site_url(BlueprintInfoSite::Scmdb, "Strata Helmet", None),
+            "https://scmdb.net/"
+        );
+        assert!(!site_needs_clipboard_copy(BlueprintInfoSite::ScWikiDb));
+        assert!(!site_needs_clipboard_copy(BlueprintInfoSite::StarCitizenTools));
+        assert!(site_needs_clipboard_copy(BlueprintInfoSite::Scmdb));
+    }
+
+    #[test]
+    fn parses_wiki_api_recipe_response_and_selects_best_match() {
+        let json = r#"{
+            "data": [
+                {
+                    "output_name": "Omnisky III Cannon",
+                    "craft_time_seconds": 540,
+                    "craft_time_label": "9 minutes",
+                    "game_version": "5.0.0-LIVE.13486822",
+                    "web_url": "https://api.star-citizen.wiki/blueprints/omnisky-iii-cannon",
+                    "output": { "type_label": "Weapon Gun" },
+                    "ingredients": [
+                        { "name": "Agricium", "kind": "resource", "quantity_scu": 0.36, "quantity": null },
+                        { "name": "Hadanite", "kind": "item", "quantity_scu": null, "quantity": 7 }
+                    ],
+                    "dismantle_returns": [
+                        { "name": "Agricium", "kind": "resource", "quantity_scu": 0.18, "quantity": null }
+                    ]
+                },
+                {
+                    "output_name": "Strata Helmet Levski Edition",
+                    "craft_time_seconds": 200,
+                    "craft_time_label": "3 minutes 20 seconds",
+                    "game_version": "5.0.0-LIVE.13486822",
+                    "web_url": "https://api.star-citizen.wiki/blueprints/strata-helmet-levski-edition",
+                    "output": { "type_label": "Helmet (Armor)" },
+                    "ingredients": [
+                        { "name": "Corundum", "kind": "resource", "quantity_scu": 0.03, "quantity": null },
+                        { "name": "Aslarite", "kind": "resource", "quantity_scu": 0.02, "quantity": null },
+                        { "name": "Riccite", "kind": "resource", "quantity_scu": 0.03, "quantity": null }
+                    ],
+                    "dismantle_returns": []
+                }
+            ]
+        }"#;
+
+        let recipe = parse_wiki_api_blueprints_response(json, "Strata Helmet Levski Edition")
+            .expect("valid json")
+            .expect("should match");
+        assert_eq!(recipe.output_name, "Strata Helmet Levski Edition");
+        assert_eq!(recipe.category_label.as_deref(), Some("Helmet (Armor)"));
+        assert_eq!(recipe.format_craft_time(Language::De), "3 min 20 s");
+        assert_eq!(
+            recipe.format_ingredients(),
+            "0.03 SCU Corundum • 0.02 SCU Aslarite • 0.03 SCU Riccite"
+        );
+        assert_eq!(
+            recipe.web_url.as_deref(),
+            Some("https://api.star-citizen.wiki/blueprints/strata-helmet-levski-edition")
+        );
+
+        let cannon = parse_wiki_api_blueprints_response(json, "omnisky iii cannon")
+            .expect("valid json")
+            .expect("should match cannon");
+        assert_eq!(cannon.format_craft_time(Language::En), "9 min");
+        assert_eq!(cannon.format_ingredients(), "0.36 SCU Agricium • 7× Hadanite");
+        assert_eq!(cannon.format_dismantle(), "0.18 SCU Agricium");
+
+        let empty = parse_wiki_api_blueprints_response(r#"{"data":[]}"#, "Unknown Blueprint")
+            .expect("valid empty json");
+        assert!(empty.is_none());
     }
 }

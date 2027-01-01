@@ -286,14 +286,16 @@ pub struct Strings {
 
 impl Strings {
     pub fn update_up_to_date(&self, version: &str) -> String {
-        format!("{}{version}).", self.msg_update_up_to_date_prefix)
+        let clean = version.trim().trim_start_matches('v');
+        format!("{}{clean}).", self.msg_update_up_to_date_prefix)
     }
 
     pub fn update_installed(&self, from: &str, to: &str, lang: Language) -> String {
+        let clean_from = from.trim().trim_start_matches('v');
         match lang {
-            Language::De => format!("Aktualisiert von v{from} auf {to}. Die Anwendung startet neu."),
-            Language::En => format!("Updated from v{from} to {to}. The application will now restart."),
-            Language::Fr => format!("Mis à jour de la v{from} vers {to}. L'application va redémarrer."),
+            Language::De => format!("Aktualisiert von v{clean_from} auf {to}. Die Anwendung startet neu."),
+            Language::En => format!("Updated from v{clean_from} to {to}. The application will now restart."),
+            Language::Fr => format!("Mis à jour de la v{clean_from} vers {to}. L'application va redémarrer."),
         }
     }
 }

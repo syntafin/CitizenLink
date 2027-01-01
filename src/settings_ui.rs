@@ -1096,6 +1096,75 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "Send Test Blueprint",
         }
         .into(),
+        bp_btn_details: match lang {
+            Language::De => "Zutaten & Infos",
+            Language::Fr => "Recette & Infos",
+            Language::En => "Recipe & Info",
+        }
+        .into(),
+        bp_btn_hide_details: match lang {
+            Language::De => "Ausblenden",
+            Language::Fr => "Masquer",
+            Language::En => "Hide",
+        }
+        .into(),
+        bp_btn_copy: match lang {
+            Language::De => "Kopieren",
+            Language::Fr => "Copier",
+            Language::En => "Copy",
+        }
+        .into(),
+        bp_btn_retry: match lang {
+            Language::De => "Erneut laden",
+            Language::Fr => "Réessayer",
+            Language::En => "Retry",
+        }
+        .into(),
+        bp_lookup_loading: match lang {
+            Language::De => "Lade Crafting-Daten von Star Citizen Wiki API...",
+            Language::Fr => "Chargement des données depuis Star Citizen Wiki API...",
+            Language::En => "Loading crafting data from Star Citizen Wiki API...",
+        }
+        .into(),
+        bp_lookup_not_found: match lang {
+            Language::De => "Kein Rezept in der Star Citizen Wiki DB gefunden. Nutze die Links unten für die manuelle Suche.",
+            Language::Fr => "Aucune recette trouvée dans Star Citizen Wiki DB. Utilisez les liens ci-dessous pour chercher manuellement.",
+            Language::En => "No recipe found in Star Citizen Wiki DB. Use the links below to search manually.",
+        }
+        .into(),
+        bp_lookup_error_prefix: match lang {
+            Language::De => "Abfrage fehlgeschlagen: ",
+            Language::Fr => "Échec de la requête : ",
+            Language::En => "Lookup failed: ",
+        }
+        .into(),
+        bp_label_ingredients: match lang {
+            Language::De => "Benötigte Materialien",
+            Language::Fr => "Matériaux requis",
+            Language::En => "Required Materials",
+        }
+        .into(),
+        bp_label_craft_time: match lang {
+            Language::De => "Herstellungszeit",
+            Language::Fr => "Temps de fabrication",
+            Language::En => "Craft Time",
+        }
+        .into(),
+        bp_label_dismantle: match lang {
+            Language::De => "Zerlegung",
+            Language::Fr => "Démontage",
+            Language::En => "Dismantle",
+        }
+        .into(),
+        bp_label_links: match lang {
+            Language::De => "Info-Seiten",
+            Language::Fr => "Pages d'info",
+            Language::En => "Info Pages",
+        }
+        .into(),
+        bp_link_wiki_db: "SC Wiki DB".into(),
+        bp_link_sc_tools: "Star Citizen Tools".into(),
+        bp_link_scmdb: "SCMDB".into(),
         dash_title: "Dashboard".into(),
         dash_subtitle: match lang {
             Language::De => "Live-Status, Telemetrie und aktuelle Nachrichten",
@@ -1695,7 +1764,7 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
     let tr = lang.strings();
 
     win.set_tr(build_ui_texts(lang));
-    win.set_app_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
+    win.set_app_version(updater::display_version().into());
     win.set_error_message(st.error_msg.as_deref().unwrap_or("").into());
     win.set_status_message(st.status_msg.as_deref().unwrap_or("").into());
 
@@ -1956,10 +2025,18 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         .bp_history
         .iter()
         .map(|ev| BlueprintHistoryItem {
+            event_key: ev.event_key.as_str().into(),
             name: ev.name.as_str().into(),
-            timestamp: ev.formatted_local_time().into(),
+            timestamp: ev.formatted_local_time_for(lang).into(),
             meta: ev.formatted_meta().into(),
             api_sent: ev.api_dispatched,
+            expanded: false,
+            lookup_state: 0,
+            category_text: "".into(),
+            craft_time_text: "".into(),
+            ingredients_text: "".into(),
+            dismantle_text: "".into(),
+            error_text: "".into(),
         })
         .collect();
     let bp_count = bp_items.len();

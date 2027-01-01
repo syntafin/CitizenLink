@@ -64,6 +64,7 @@ export component MainWindow inherits Window {
     // Blueprints feed
     in property <[BlueprintHistoryItem]> bp-history;
     in property <string> bp-count-label;
+    in property <string> bp-feedback-text;
 
     // Ledger / Bilanz
     in property <LedgerSummaryData> ledger-summary;
@@ -80,6 +81,10 @@ export component MainWindow inherits Window {
     callback open-settings(int); // -1 = default tab, 1 = telemetry, 5 = blueprints API, 6 = widgets
     callback refresh-blueprints();
     callback clear-blueprints();
+    callback toggle-blueprint-details(string, string);
+    callback retry-blueprint-lookup(string);
+    callback open-blueprint-link(string, int);
+    callback copy-blueprint-name(string);
     callback select-ledger-env(string);
     callback select-ledger-timeframe(int);
     callback select-ledger-tx-filter(int);
@@ -477,6 +482,28 @@ export component MainWindow inherits Window {
 
                         Rectangle { height: 1px; background: Theme.border-subtle; }
 
+                        if root.bp-feedback-text != "" : Rectangle {
+                            background: Theme.accent-bg;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                alignment: start;
+
+                                Text {
+                                    text: root.bp-feedback-text;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
                         if root.bp-history.length == 0 : MutedText {
                             text: root.tr.bp-history-empty;
                         }
@@ -485,54 +512,188 @@ export component MainWindow inherits Window {
                             background: #1b1e23;
                             border-radius: 6px;
                             border-width: 1px;
-                            border-color: Theme.border-subtle;
+                            border-color: item.expanded ? Theme.border-strong : Theme.border-subtle;
 
                             VerticalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
                                 padding-top: 8px;
                                 padding-bottom: 8px;
-                                spacing: 3px;
+                                spacing: 6px;
 
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    spacing: 8px;
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: item.name;
-                                        font-size: 13px;
-                                        font-weight: 600;
-                                        color: Theme.text-primary;
-                                        overflow: elide;
-                                    }
+                                VerticalLayout {
+                                    spacing: 3px;
 
                                     HorizontalLayout {
+                                        alignment: space-between;
                                         spacing: 8px;
-                                        alignment: end;
-
-                                        if item.api-sent : Text {
-                                            text: root.tr.bp-sent-badge;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            color: Theme.status-ok;
-                                            vertical-alignment: center;
-                                        }
 
                                         Text {
-                                            text: item.timestamp;
-                                            font-size: 11px;
-                                            color: Theme.text-muted;
+                                            horizontal-stretch: 1;
+                                            text: item.name;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
                                             vertical-alignment: center;
+                                            overflow: elide;
                                         }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: end;
+
+                                            if item.api-sent : Text {
+                                                text: root.tr.bp-sent-badge;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Theme.status-ok;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Text {
+                                                text: item.timestamp;
+                                                font-size: 11px;
+                                                color: Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Button {
+                                                text: item.expanded ? root.tr.bp-btn-hide-details : root.tr.bp-btn-details;
+                                                height: 24px;
+                                                clicked => { root.toggle-blueprint-details(item.event-key, item.name); }
+                                            }
+                                        }
+                                    }
+
+                                    if item.meta != "" : Text {
+                                        text: item.meta;
+                                        font-size: 11px;
+                                        color: Theme.text-secondary;
+                                        overflow: elide;
                                     }
                                 }
 
-                                if item.meta != "" : Text {
-                                    text: item.meta;
-                                    font-size: 11px;
-                                    color: Theme.text-secondary;
-                                    overflow: elide;
+                                if item.expanded : Rectangle {
+                                    background: #16191e;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+
+                                        if item.lookup-state == 1 : MutedText {
+                                            text: root.tr.bp-lookup-loading;
+                                        }
+
+                                        if item.lookup-state == 2 : VerticalLayout {
+                                            spacing: 6px;
+
+                                            if item.category-text != "" || item.craft-time-text != "" : HorizontalLayout {
+                                                spacing: 12px;
+                                                alignment: start;
+
+                                                if item.category-text != "" : Text {
+                                                    text: item.category-text;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: Theme.text-secondary;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                if item.craft-time-text != "" : Text {
+                                                    text: root.tr.bp-label-craft-time + ": " + item.craft-time-text;
+                                                    font-size: 11px;
+                                                    color: Theme.text-secondary;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            if item.ingredients-text != "" : VerticalLayout {
+                                                spacing: 2px;
+
+                                                Text {
+                                                    text: root.tr.bp-label-ingredients;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: Theme.accent;
+                                                }
+                                                Text {
+                                                    text: item.ingredients-text;
+                                                    font-size: 12px;
+                                                    color: Theme.text-primary;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            if item.dismantle-text != "" : Text {
+                                                text: root.tr.bp-label-dismantle + ": " + item.dismantle-text;
+                                                font-size: 11px;
+                                                color: Theme.text-secondary;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        if item.lookup-state == 3 : MutedText {
+                                            text: root.tr.bp-lookup-not-found;
+                                        }
+
+                                        if item.lookup-state == 4 : HorizontalLayout {
+                                            spacing: 10px;
+                                            alignment: space-between;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: root.tr.bp-lookup-error-prefix + item.error-text;
+                                                font-size: 12px;
+                                                color: Theme.status-err;
+                                                wrap: word-wrap;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Button {
+                                                text: root.tr.bp-btn-retry;
+                                                height: 26px;
+                                                clicked => { root.retry-blueprint-lookup(item.name); }
+                                            }
+                                        }
+
+                                        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+
+                                            Text {
+                                                text: root.tr.bp-label-links;
+                                                font-size: 11px;
+                                                color: Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Button {
+                                                text: root.tr.bp-link-wiki-db;
+                                                height: 26px;
+                                                clicked => { root.open-blueprint-link(item.name, 0); }
+                                            }
+                                            Button {
+                                                text: root.tr.bp-link-sc-tools;
+                                                height: 26px;
+                                                clicked => { root.open-blueprint-link(item.name, 1); }
+                                            }
+                                            Button {
+                                                text: root.tr.bp-link-scmdb;
+                                                height: 26px;
+                                                clicked => { root.open-blueprint-link(item.name, 2); }
+                                            }
+                                            Button {
+                                                text: root.tr.bp-btn-copy;
+                                                height: 26px;
+                                                clicked => { root.copy-blueprint-name(item.name); }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

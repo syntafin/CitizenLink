@@ -48,10 +48,18 @@ export struct AlertEndpointItem {
 }
 
 export struct BlueprintHistoryItem {
+    event-key: string,
     name: string,
     timestamp: string,
     meta: string,
     api-sent: bool,
+    expanded: bool,
+    lookup-state: int, // 0 = idle, 1 = loading, 2 = found, 3 = not-found, 4 = error
+    category-text: string,
+    craft-time-text: string,
+    ingredients-text: string,
+    dismantle-text: string,
+    error-text: string,
 }
 
 export struct LedgerSummaryData {
@@ -531,6 +539,20 @@ export struct UiTexts {
     bp-add-discord: string,
     bp-add-http: string,
     bp-ep-test: string,
+    bp-btn-details: string,
+    bp-btn-hide-details: string,
+    bp-btn-copy: string,
+    bp-btn-retry: string,
+    bp-lookup-loading: string,
+    bp-lookup-not-found: string,
+    bp-lookup-error-prefix: string,
+    bp-label-ingredients: string,
+    bp-label-craft-time: string,
+    bp-label-dismantle: string,
+    bp-label-links: string,
+    bp-link-wiki-db: string,
+    bp-link-sc-tools: string,
+    bp-link-scmdb: string,
 
     // Dashboard tab
     dash-title: string,

@@ -1123,6 +1123,7 @@ async fn run_lossless_session(
     session_initial_uec: &mut Option<i64>,
     record_balance_events: bool,
     balance_events: &Mutex<Vec<BalanceSample>>,
+    connected_at: &mut Option<Instant>,
 ) -> SessionOutcome {
     let link = tokio::select! {
         biased;
@@ -1183,6 +1184,7 @@ async fn run_lossless_session(
     };
 
     set_conn_state(connection_state, TelemetryConnectionState::Connected);
+    *connected_at = Some(Instant::now());
 
     let mut local_state = TelemetrySnapshot::default();
     let mut contract_latch = ContractLatch::default();
@@ -1353,7 +1355,7 @@ async fn run_telemetry_supervisor(
 
         while !shutdown.load(Ordering::SeqCst) && !config_dirty.load(Ordering::SeqCst) {
             set_conn_state(&connection_state, TelemetryConnectionState::Connecting);
-            let started = Instant::now();
+            let mut connected_at: Option<Instant> = None;
 
             match run_lossless_session(
                 &addr,
@@ -1366,6 +1368,7 @@ async fn run_telemetry_supervisor(
                 &mut session_initial_uec,
                 record_balance_events,
                 &balance_events,
+                &mut connected_at,
             )
             .await
             {
@@ -1388,7 +1391,8 @@ async fn run_telemetry_supervisor(
                 }
             }
 
-            if started.elapsed() >= BACKOFF_MIN {
+            // Ein fehlgeschlagener Connect/Probe (z. B. unter Windows) darf den Backoff nicht zurücksetzen.
+            if connected_at.is_some_and(|at| at.elapsed() >= BACKOFF_MIN) {
                 attempt = 0;
             }
             let delay = retry_delay(attempt, tokio::time::Instant::now(), None);
