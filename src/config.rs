@@ -338,7 +338,7 @@ fn default_overlay_pos() -> i32 {
 }
 
 fn default_overlay_width() -> u32 {
-    340
+    400
 }
 
 fn default_overlay_opacity() -> f32 {

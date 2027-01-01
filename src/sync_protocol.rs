@@ -2,7 +2,7 @@ use crate::config::CitizenLinkSyncConfig;
 use crate::state::{GameMode, PresenceState};
 use crate::telemetry::{
     ActorVitalState, CrewRole, LocomotionState, MasterMode, OperatorMode, QuantumState,
-    TelemetrySnapshot,
+    TelemetrySnapshot, VehicleKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -31,6 +31,16 @@ impl EffectiveStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PerformanceTelemetryPayload {
+    #[serde(default)]
+    pub client_fps: Option<f32>,
+    #[serde(default)]
+    pub server_fps: Option<f32>,
+    #[serde(default)]
+    pub ping_ms: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ShipTelemetryPayload {
     #[serde(default)]
     pub name: Option<String>,
@@ -38,6 +48,8 @@ pub struct ShipTelemetryPayload {
     pub class_name: Option<String>,
     #[serde(default)]
     pub manufacturer_key: Option<String>,
+    #[serde(default)]
+    pub vehicle_kind: Option<String>,
     #[serde(default)]
     pub hull: Option<f32>,
     #[serde(default)]
@@ -129,6 +141,8 @@ pub struct TelemetryPayload {
     pub contract: Option<ContractTelemetryPayload>,
     #[serde(default)]
     pub vitals: Option<VitalsTelemetryPayload>,
+    #[serde(default)]
+    pub perf: Option<PerformanceTelemetryPayload>,
     #[serde(default)]
     pub sent_at: Option<String>,
 }
@@ -364,6 +378,28 @@ pub enum IpcCommand {
     RefreshAll,
 }
 
+pub fn format_quick_ping_label(kind: &str, message: Option<&str>) -> String {
+    if let Some(m) = message.map(str::trim).filter(|s| !s.is_empty()) {
+        return m.to_string();
+    }
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "regroup" => "Sammeln".to_string(),
+        "need_fuel" => "Treibstoff benötigt".to_string(),
+        "need_med" => "Med-Hilfe benötigt".to_string(),
+        "need_repair" => "Reparatur benötigt".to_string(),
+        "hostiles" => "Feindkontakt".to_string(),
+        "ready" => "Bereit".to_string(),
+        other => {
+            let replaced = other.replace('_', " ");
+            let mut chars = replaced.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
 /// Maps local `PresenceState` + `TelemetrySnapshot` into a privacy-filtered `TelemetryPayload`.
 pub fn build_telemetry_payload(
     state: &PresenceState,
@@ -484,6 +520,13 @@ pub fn build_telemetry_payload(
                     class_name: (!v.class_name.trim().is_empty()).then(|| v.class_name.clone()),
                     manufacturer_key: (!v.manufacturer.trim().is_empty())
                         .then(|| v.manufacturer.to_lowercase()),
+                    vehicle_kind: match v.kind {
+                        VehicleKind::Spaceship => Some("spaceship".into()),
+                        VehicleKind::Ground => Some("ground".into()),
+                        VehicleKind::Gravlev => Some("gravlev".into()),
+                        VehicleKind::Boat => Some("boat".into()),
+                        VehicleKind::Unknown => None,
+                    },
                     is_landed: v.is_landed,
                     master_mode: match v.master_mode {
                         MasterMode::Nav => Some("NAV".into()),
@@ -560,6 +603,19 @@ pub fn build_telemetry_payload(
             vitals.o2_ratio = v.oxygen.map(|g| g.ratio());
         }
         out.vitals = Some(vitals);
+
+        if let Some(ref dbg) = tel.debug {
+            let client_fps = (dbg.client_fps > 0.0).then_some(dbg.client_fps);
+            let server_fps = dbg.server_fps.filter(|&v| v > 0.0);
+            let ping_ms = dbg.ping_ms.filter(|&v| v >= 0.0);
+            if client_fps.is_some() || server_fps.is_some() || ping_ms.is_some() {
+                out.perf = Some(PerformanceTelemetryPayload {
+                    client_fps,
+                    server_fps,
+                    ping_ms,
+                });
+            }
+        }
     }
 
     out
@@ -620,5 +676,62 @@ mod tests {
         assert!(ship.hull.is_none());
         assert!(!ship.under_fire);
         assert_eq!(payload.vitals.unwrap().crime_stat, 0);
+    }
+
+    #[test]
+    fn telemetry_payload_includes_vehicle_kind_and_perf() {
+        use crate::telemetry::DebugTelemetry;
+
+        let state = PresenceState::default();
+        let snap = TelemetrySnapshot {
+            vehicle: Some(VehicleTelemetry {
+                display_name: "RSI Ursa Medivac".into(),
+                kind: VehicleKind::Ground,
+                ..Default::default()
+            }),
+            debug: Some(DebugTelemetry {
+                client_fps: 64.2,
+                server_fps: Some(28.5),
+                ping_ms: Some(21.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let cfg = CitizenLinkSyncConfig::default();
+
+        let payload = build_telemetry_payload(&state, Some(&snap), &cfg, "01SESSION00000000000000000");
+        let ship = payload.ship.expect("ship should be present");
+        assert_eq!(ship.vehicle_kind.as_deref(), Some("ground"));
+        let perf = payload.perf.expect("perf should be present");
+        assert_eq!(perf.client_fps, Some(64.2));
+        assert_eq!(perf.server_fps, Some(28.5));
+        assert_eq!(perf.ping_ms, Some(21.0));
+    }
+
+    #[test]
+    fn format_quick_ping_label_translates_known_kinds_and_preserves_custom_message() {
+        assert_eq!(format_quick_ping_label("regroup", None), "Sammeln");
+        assert_eq!(
+            format_quick_ping_label("need_fuel", None),
+            "Treibstoff benötigt"
+        );
+        assert_eq!(
+            format_quick_ping_label("need_med", None),
+            "Med-Hilfe benötigt"
+        );
+        assert_eq!(
+            format_quick_ping_label("need_repair", None),
+            "Reparatur benötigt"
+        );
+        assert_eq!(format_quick_ping_label("hostiles", None), "Feindkontakt");
+        assert_eq!(format_quick_ping_label("ready", None), "Bereit");
+        assert_eq!(
+            format_quick_ping_label("custom_call", None),
+            "Custom call"
+        );
+        assert_eq!(
+            format_quick_ping_label("regroup", Some("Treffpunkt Hangar 4")),
+            "Treffpunkt Hangar 4"
+        );
     }
 }

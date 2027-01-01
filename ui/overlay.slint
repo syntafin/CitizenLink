@@ -1,28 +1,38 @@
 import { Button, Slider } from "std-widgets.slint";
 import { Theme } from "common.slint";
 
-export struct OverlayCrewRow {
+export struct OverlayMemberCard {
     user-ulid: string,
     name: string,
-    role: string,
-    state-text: string,
-    is-downed: bool,
+    role-text: string,
+    status-label: string,
+    status-level: int, // 0=offline/muted, 1=ok/green, 2=info/cyan, 3=warn/amber, 4=alert/red
+    alert-badge: string,
+    alert-level: int, // 0=none, 2=info/cyan, 3=warn/amber, 4=alert/red
+    vehicle-line: string,
+    location-line: string,
+    has-hull: bool,
+    hull-ratio: float,
+    hull-text: string,
+    has-shields: bool,
+    shields-ratio: float,
+    shields-text: string,
+    fuel-text: string,
+    has-vitals: bool,
+    hp-ratio: float,
+    hp-text: string,
+    o2-text: string,
+    low-vitals: bool,
+    metrics-line: string,
     is-online: bool,
+    is-alert: bool,
+    is-warn: bool,
 }
 
-export struct OverlayShipCard {
+export struct OverlayBoardShipOption {
     ulid: string,
-    name: string,
-    callsign: string,
-    hull-ratio: float,
-    has-hull: bool,
-    shields-ratio: float,
-    has-shields: bool,
-    status-badge: string,
-    is-combat: bool,
-    location-text: string,
-    crew: [OverlayCrewRow],
-    can-join: bool,
+    label: string,
+    is-mine: bool,
 }
 
 export struct OverlayContractItem {
@@ -46,6 +56,8 @@ export struct OverlaySosItem {
 export struct OverlayPingItem {
     sender: string,
     text: string,
+    age-text: string,
+    level: int, // 2=info/cyan, 3=warn/amber, 4=alert/red
 }
 
 export struct OverlayGroupOption {
@@ -58,10 +70,10 @@ export component OverlayWindow inherits Window {
     title: "CitizenLink Overlay";
     no-frame: true;
     always-on-top: true;
-    background: #10141be6;
-    preferred-width: 340px;
-    min-width: 280px;
-    max-width: 520px;
+    background: #10141bf0;
+    preferred-width: 400px;
+    min-width: 340px;
+    max-width: 560px;
 
     in property <bool> interactive-mode: false;
     in property <bool> connected: false;
@@ -85,7 +97,8 @@ export component OverlayWindow inherits Window {
     in property <string> ready-check-progress: "";
 
     in property <[OverlaySosItem]> sos-items;
-    in property <[OverlayShipCard]> ships;
+    in property <[OverlayMemberCard]> members;
+    in property <[OverlayBoardShipOption]> board-ships;
     in property <[OverlayContractItem]> contracts;
     in property <[OverlayPingItem]> pings;
     in property <[OverlayGroupOption]> group-options;
@@ -109,64 +122,64 @@ export component OverlayWindow inherits Window {
     Rectangle {
         border-radius: 8px;
         border-width: 1px;
-        border-color: root.interactive-mode ? Theme.accent : #2a323f;
-        background: #10141be8;
+        border-color: root.interactive-mode ? Theme.accent : #2e3542;
+        background: #10141bf0;
 
         VerticalLayout {
-            padding: 10px;
+            padding: 12px;
             spacing: 8px;
 
             // Header bar (draggable in interactive mode)
             Rectangle {
-                height: 28px;
+                height: 30px;
                 border-radius: 4px;
                 background: root.interactive-mode ? #1a2433 : transparent;
 
                 HorizontalLayout {
                     padding-left: 4px;
                     padding-right: 4px;
-                    spacing: 6px;
+                    spacing: 8px;
                     alignment: space-between;
 
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 7px;
                         horizontal-stretch: 1;
                         Rectangle {
                             width: 8px;
                             height: 8px;
                             border-radius: 4px;
                             y: (parent.height - self.height) / 2;
-                            background: root.connected ? Theme.status-ok : Theme.text-muted;
+                            background: root.connected ? Theme.status-ok : #9aa5b6;
                         }
                         Text {
                             text: root.group-name;
-                            font-size: 12px;
+                            font-size: 14px;
                             font-weight: 700;
                             color: Theme.text-primary;
                             overflow: elide;
                             vertical-alignment: center;
                         }
                         if root.syncing-count > 0 : Text {
-                            text: "· " + root.syncing-count;
-                            font-size: 11px;
+                            text: root.syncing-count + " aktiv";
+                            font-size: 12px;
                             color: Theme.text-secondary;
                             vertical-alignment: center;
                         }
                     }
 
                     if root.show-shard-warning && root.shard-text != "" : Rectangle {
-                        height: 20px;
+                        height: 22px;
                         y: (parent.height - self.height) / 2;
                         border-radius: 4px;
-                        background: root.has-shard-mismatch ? #402f14 : #173026;
+                        background: root.has-shard-mismatch ? #382910 : #132920;
                         border-width: 1px;
                         border-color: root.has-shard-mismatch ? Theme.status-warn : Theme.status-ok;
                         HorizontalLayout {
-                            padding-left: 6px;
-                            padding-right: 6px;
+                            padding-left: 7px;
+                            padding-right: 7px;
                             Text {
-                                text: root.has-shard-mismatch ? "⚠ Shard!" : root.shard-text;
-                                font-size: 10px;
+                                text: root.has-shard-mismatch ? "Shard!" : root.shard-text;
+                                font-size: 11px;
                                 font-weight: 600;
                                 color: root.has-shard-mismatch ? Theme.status-warn : Theme.status-ok;
                                 vertical-alignment: center;
@@ -191,38 +204,38 @@ export component OverlayWindow inherits Window {
                 }
             }
 
-            // Interactive toolbar (only visible when Alt+Shift+O toggled on)
+            // Interactive toolbar (only visible when toggled on via hotkey)
             if root.interactive-mode : Rectangle {
                 border-radius: 6px;
-                background: #171c26;
+                background: #161b24;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: #2e3542;
 
                 VerticalLayout {
-                    padding: 8px;
-                    spacing: 6px;
+                    padding: 10px;
+                    spacing: 7px;
 
                     HorizontalLayout {
                         alignment: space-between;
                         Text {
-                            text: "INTERAKTIV (Alt+Shift+O zurück)";
-                            font-size: 10px;
+                            text: "Interaktiv (Alt+Shift+O zurück)";
+                            font-size: 11px;
                             font-weight: 700;
                             color: Theme.accent;
                             vertical-alignment: center;
                         }
                         Button {
                             text: "Ausblenden";
-                            height: 22px;
+                            height: 24px;
                             clicked => { root.hide-overlay(); }
                         }
                     }
 
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 8px;
                         Text {
                             text: "Deckkraft";
-                            font-size: 10px;
+                            font-size: 11px;
                             color: Theme.text-secondary;
                             vertical-alignment: center;
                         }
@@ -236,25 +249,47 @@ export component OverlayWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: 4px;
-                        Button { text: "Auto"; height: 22px; primary: root.manual-status == "auto"; clicked => { root.set-status("auto"); } }
-                        Button { text: "Away"; height: 22px; primary: root.manual-status == "away"; clicked => { root.set-status("away"); } }
-                        Button { text: "DND"; height: 22px; primary: root.manual-status == "dnd"; clicked => { root.set-status("dnd"); } }
-                        Button { text: "Off"; height: 22px; primary: root.manual-status == "invisible"; clicked => { root.set-status("invisible"); } }
+                        Button { text: "Auto"; height: 24px; primary: root.manual-status == "auto"; clicked => { root.set-status("auto"); } }
+                        Button { text: "Away"; height: 24px; primary: root.manual-status == "away"; clicked => { root.set-status("away"); } }
+                        Button { text: "DND"; height: 24px; primary: root.manual-status == "dnd"; clicked => { root.set-status("dnd"); } }
+                        Button { text: "Unsichtbar"; height: 24px; primary: root.manual-status == "invisible"; clicked => { root.set-status("invisible"); } }
                     }
 
                     HorizontalLayout {
                         spacing: 4px;
-                        Button { text: "Regroup"; height: 22px; clicked => { root.send-ping("regroup"); } }
-                        Button { text: "Fuel"; height: 22px; clicked => { root.send-ping("need_fuel"); } }
-                        Button { text: "Med"; height: 22px; clicked => { root.send-ping("need_med"); } }
-                        Button { text: "Ready?"; height: 22px; clicked => { root.start-ready-check(); } }
+                        Button { text: "Sammeln"; height: 24px; clicked => { root.send-ping("regroup"); } }
+                        Button { text: "Treibstoff"; height: 24px; clicked => { root.send-ping("need_fuel"); } }
+                        Button { text: "Med-Hilfe"; height: 24px; clicked => { root.send-ping("need_med"); } }
+                        Button { text: "Feinde"; height: 24px; clicked => { root.send-ping("hostiles"); } }
+                        Button { text: "Bereit?"; height: 24px; clicked => { root.start-ready-check(); } }
+                    }
+
+                    if root.board-ships.length > 0 : VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Schiffszuweisung";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                        }
+                        for bs in root.board-ships : Button {
+                            text: (bs.is-mine ? "Aktiv: " : "Beitreten: ") + bs.label;
+                            height: 24px;
+                            clicked => { root.join-ship(bs.ulid); }
+                        }
                     }
 
                     if root.group-options.length > 0 : VerticalLayout {
                         spacing: 3px;
+                        Text {
+                            text: "Aktive Gruppe";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                        }
                         for grp in root.group-options : Button {
-                            text: (grp.selected ? "● " : "") + grp.name;
-                            height: 22px;
+                            text: (grp.selected ? "Aktiv: " : "") + grp.name;
+                            height: 24px;
                             clicked => { root.select-group(grp.ulid); }
                         }
                     }
@@ -263,15 +298,15 @@ export component OverlayWindow inherits Window {
 
             // Pinned Note
             if root.pinned-note != "" : Rectangle {
-                border-radius: 4px;
-                background: #171d28;
+                border-radius: 6px;
+                background: #161b24;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: #2e3542;
                 HorizontalLayout {
-                    padding: 6px;
+                    padding: 8px;
                     Text {
                         text: root.pinned-note;
-                        font-size: 11px;
+                        font-size: 12px;
                         color: Theme.text-secondary;
                         wrap: word-wrap;
                     }
@@ -280,7 +315,7 @@ export component OverlayWindow inherits Window {
 
             // Downed SOS Alert Banners
             if root.show-sos && root.sos-items.length > 0 : VerticalLayout {
-                spacing: 4px;
+                spacing: 6px;
                 for sos in root.sos-items : Rectangle {
                     border-radius: 6px;
                     background: #3d1619;
@@ -288,35 +323,39 @@ export component OverlayWindow inherits Window {
                     border-color: Theme.status-err;
 
                     VerticalLayout {
-                        padding: 8px;
+                        padding: 10px;
                         spacing: 4px;
                         HorizontalLayout {
                             alignment: space-between;
+                            spacing: 8px;
                             Text {
-                                text: "⚠ SOS: " + sos.pilot;
-                                font-size: 12px;
+                                text: "SOS: " + sos.pilot;
+                                font-size: 13px;
                                 font-weight: 700;
-                                color: #ff8080;
+                                color: #ff8a8a;
+                                overflow: elide;
+                                horizontal-stretch: 1;
                             }
                             if sos.shard != "" : Text {
                                 text: sos.shard;
-                                font-size: 10px;
+                                font-size: 11px;
                                 color: Theme.text-primary;
                             }
                         }
                         if sos.location != "" : Text {
                             text: sos.location;
-                            font-size: 11px;
+                            font-size: 12px;
                             color: Theme.text-primary;
+                            wrap: word-wrap;
                         }
                         if sos.rescuers != "" : Text {
                             text: "Rettung: " + sos.rescuers;
-                            font-size: 10px;
+                            font-size: 11px;
                             color: Theme.status-ok;
                         }
                         if root.interactive-mode && sos.can-claim : Button {
                             text: sos.is-claimed-by-me ? "Rettung abbrechen" : "Übernehme Rettung";
-                            height: 24px;
+                            height: 26px;
                             clicked => { root.claim-sos(sos.alert-id, !sos.is-claimed-by-me); }
                         }
                     }
@@ -326,119 +365,328 @@ export component OverlayWindow inherits Window {
             // Ready-Check Banner
             if root.has-ready-check : Rectangle {
                 border-radius: 6px;
-                background: #142738;
+                background: #102430;
                 border-width: 1px;
                 border-color: Theme.accent;
 
                 VerticalLayout {
-                    padding: 7px;
-                    spacing: 4px;
+                    padding: 10px;
+                    spacing: 6px;
                     HorizontalLayout {
                         alignment: space-between;
                         Text {
                             text: root.ready-check-label;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: 12px;
+                            font-weight: 700;
                             color: Theme.text-primary;
                         }
                         Text {
                             text: root.ready-check-progress;
-                            font-size: 11px;
+                            font-size: 12px;
+                            font-weight: 700;
                             color: Theme.accent;
                         }
                     }
                     if root.interactive-mode : HorizontalLayout {
                         spacing: 6px;
-                        Button { text: "Bereit"; height: 22px; primary: true; clicked => { root.respond-ready-check(true); } }
-                        Button { text: "Nicht bereit"; height: 22px; clicked => { root.respond-ready-check(false); } }
+                        Button { text: "Bereit"; height: 24px; primary: true; clicked => { root.respond-ready-check(true); } }
+                        Button { text: "Nicht bereit"; height: 24px; clicked => { root.respond-ready-check(false); } }
                     }
                 }
             }
 
-            // Ships & Crew cards
-            if root.show-ships && root.ships.length > 0 : VerticalLayout {
+            // Disconnected / Empty States
+            if !root.connected : Rectangle {
+                border-radius: 6px;
+                background: #161b24;
+                border-width: 1px;
+                border-color: #2e3542;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: "Nicht verbunden. Sync-Einstellungen prüfen oder aktualisieren.";
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.connected && root.members.length == 0 : Rectangle {
+                border-radius: 6px;
+                background: #161b24;
+                border-width: 1px;
+                border-color: #2e3542;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: "Keine aktive Sync-Gruppe gewählt.";
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // One tile per group member
+            if root.show-ships && root.members.length > 0 : VerticalLayout {
                 spacing: 6px;
-                for ship in root.ships : Rectangle {
+                for m in root.members : Rectangle {
                     border-radius: 6px;
                     background: #161b24;
                     border-width: 1px;
-                    border-color: ship.is-combat ? Theme.status-err : Theme.border-subtle;
+                    border-color: m.is-alert ? Theme.status-err : (m.is-warn ? Theme.status-warn : #2e3542);
 
                     VerticalLayout {
-                        padding: 8px;
-                        spacing: 4px;
+                        padding: 10px;
+                        spacing: 5px;
 
+                        // Row 1: Status dot + Name + Role + Status pill + Alert pill
                         HorizontalLayout {
+                            spacing: 7px;
                             alignment: space-between;
-                            spacing: 6px;
-                            Text {
-                                text: ship.callsign != "" ? (ship.name + " [" + ship.callsign + "]") : ship.name;
+
+                            HorizontalLayout {
+                                spacing: 7px;
+                                horizontal-stretch: 1;
+
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: m.status-level == 4 ? Theme.status-err
+                                        : (m.status-level == 3 ? Theme.status-warn
+                                        : (m.status-level == 2 ? Theme.accent
+                                        : (m.status-level == 1 ? Theme.status-ok : #9aa5b6)));
+                                }
+
+                                Text {
+                                    text: m.name;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: m.is-online ? Theme.text-primary : #9aa5b6;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+
+                                if m.role-text != "" : Text {
+                                    text: m.role-text;
+                                    font-size: 11px;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 5px;
+
+                                if m.alert-badge != "" : Rectangle {
+                                    height: 20px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 4px;
+                                    background: m.alert-level == 4 ? #3d1619
+                                        : (m.alert-level == 3 ? #382910 : #102430);
+                                    border-width: 1px;
+                                    border-color: m.alert-level == 4 ? Theme.status-err
+                                        : (m.alert-level == 3 ? Theme.status-warn : Theme.accent);
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: m.alert-badge;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: m.alert-level == 4 ? #ff8a8a
+                                                : (m.alert-level == 3 ? Theme.status-warn : Theme.accent);
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 20px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 4px;
+                                    background: m.status-level == 4 ? #3d1619
+                                        : (m.status-level == 3 ? #382910
+                                        : (m.status-level == 2 ? #102430
+                                        : (m.status-level == 1 ? #132920 : #1d222c)));
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: m.status-label;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: m.status-level == 4 ? #ff8a8a
+                                                : (m.status-level == 3 ? Theme.status-warn
+                                                : (m.status-level == 2 ? Theme.accent
+                                                : (m.status-level == 1 ? Theme.status-ok : #b4bcc8)));
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Row 2: Active ship / ground vehicle / activity
+                        if m.vehicle-line != "" : Text {
+                            text: m.vehicle-line;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            overflow: elide;
+                        }
+
+                        // Row 3: Hull / Shields bars + Fuel readout
+                        if m.has-hull || m.has-shields || m.fuel-text != "" : HorizontalLayout {
+                            spacing: 10px;
+                            alignment: space-between;
+
+                            if m.has-hull : HorizontalLayout {
+                                spacing: 5px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Hülle";
+                                    font-size: 11px;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    height: 5px;
+                                    y: (parent.height - self.height) / 2;
+                                    horizontal-stretch: 1;
+                                    border-radius: 2px;
+                                    background: #262e3a;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * m.hull-ratio;
+                                        height: parent.height;
+                                        border-radius: 2px;
+                                        background: m.hull-ratio < 0.4 ? Theme.status-err
+                                            : (m.hull-ratio < 0.7 ? Theme.status-warn : Theme.status-ok);
+                                    }
+                                }
+                                Text {
+                                    text: m.hull-text;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if m.has-shields : HorizontalLayout {
+                                spacing: 5px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Schild";
+                                    font-size: 11px;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    height: 5px;
+                                    y: (parent.height - self.height) / 2;
+                                    horizontal-stretch: 1;
+                                    border-radius: 2px;
+                                    background: #262e3a;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * m.shields-ratio;
+                                        height: parent.height;
+                                        border-radius: 2px;
+                                        background: Theme.accent;
+                                    }
+                                }
+                                Text {
+                                    text: m.shields-text;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if m.fuel-text != "" && !m.has-hull && !m.has-shields : Text {
+                                text: m.fuel-text;
                                 font-size: 11px;
-                                font-weight: 700;
-                                color: Theme.text-primary;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                            if ship.status-badge != "" : Text {
-                                text: ship.status-badge;
-                                font-size: 10px;
-                                font-weight: 600;
-                                color: ship.is-combat ? Theme.status-err : Theme.accent;
+                                color: Theme.text-secondary;
                             }
                         }
 
-                        if ship.has-hull || ship.has-shields : HorizontalLayout {
-                            spacing: 6px;
-                            if ship.has-hull : Rectangle {
-                                height: 4px;
+                        if m.fuel-text != "" && (m.has-hull || m.has-shields) : Text {
+                            text: m.fuel-text;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                        }
+
+                        // Row 4: On-foot / EVA / Low Vitals
+                        if m.has-vitals && (!m.has-hull || m.low-vitals || m.is-alert) : HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            if m.hp-text != "" : HorizontalLayout {
+                                spacing: 5px;
                                 horizontal-stretch: 1;
-                                border-radius: 2px;
-                                background: #262e3a;
+                                Text {
+                                    text: "HP";
+                                    font-size: 11px;
+                                    color: m.low-vitals ? #ff8a8a : Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
                                 Rectangle {
-                                    x: 0px;
-                                    width: parent.width * ship.hull-ratio;
-                                    height: parent.height;
+                                    height: 5px;
+                                    y: (parent.height - self.height) / 2;
+                                    horizontal-stretch: 1;
                                     border-radius: 2px;
-                                    background: ship.hull-ratio < 0.5 ? Theme.status-warn : Theme.status-ok;
+                                    background: #262e3a;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * m.hp-ratio;
+                                        height: parent.height;
+                                        border-radius: 2px;
+                                        background: m.low-vitals ? Theme.status-err : Theme.status-ok;
+                                    }
+                                }
+                                Text {
+                                    text: m.hp-text;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: m.low-vitals ? #ff8a8a : Theme.text-primary;
+                                    vertical-alignment: center;
                                 }
                             }
-                            if ship.has-shields : Rectangle {
-                                height: 4px;
-                                horizontal-stretch: 1;
-                                border-radius: 2px;
-                                background: #262e3a;
-                                Rectangle {
-                                    x: 0px;
-                                    width: parent.width * ship.shields-ratio;
-                                    height: parent.height;
-                                    border-radius: 2px;
-                                    background: Theme.accent;
-                                }
+
+                            if m.o2-text != "" : Text {
+                                text: m.o2-text;
+                                font-size: 11px;
+                                font-weight: m.low-vitals ? 700 : 400;
+                                color: m.low-vitals ? Theme.status-warn : Theme.text-secondary;
+                                vertical-alignment: center;
                             }
                         }
 
-                        for c in ship.crew : HorizontalLayout {
-                            spacing: 6px;
+                        // Row 5: Location + FPS / Server FPS / Ping
+                        if m.location-line != "" || m.metrics-line != "" : HorizontalLayout {
+                            spacing: 8px;
                             alignment: space-between;
                             Text {
-                                text: c.name + (c.role != "" ? (" · " + c.role) : "");
-                                font-size: 10px;
-                                color: c.is-downed ? #ff8080 : (c.is-online ? Theme.text-primary : Theme.text-muted);
+                                text: m.location-line;
+                                font-size: 11px;
+                                color: Theme.text-secondary;
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
-                            Text {
-                                text: c.state-text;
-                                font-size: 10px;
-                                font-weight: c.is-downed ? 700 : 400;
-                                color: c.is-downed ? Theme.status-err : Theme.text-secondary;
+                            if m.metrics-line != "" : Text {
+                                text: m.metrics-line;
+                                font-size: 11px;
+                                color: #9aa5b6;
+                                vertical-alignment: center;
                             }
-                        }
-
-                        if root.interactive-mode && ship.can-join : Button {
-                            text: "Diesem Schiff beitreten";
-                            height: 22px;
-                            clicked => { root.join-ship(ship.ulid); }
                         }
                     }
                 }
@@ -449,51 +697,55 @@ export component OverlayWindow inherits Window {
                 border-radius: 6px;
                 background: #161b24;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: #2e3542;
 
                 VerticalLayout {
-                    padding: 8px;
-                    spacing: 4px;
+                    padding: 10px;
+                    spacing: 5px;
                     TouchArea {
-                        height: 18px;
+                        height: 20px;
                         clicked => { root.contracts-collapsed = !root.contracts-collapsed; }
                         HorizontalLayout {
                             alignment: space-between;
                             Text {
-                                text: "AUFTRÄGE (" + root.contracts.length + ")";
-                                font-size: 10px;
+                                text: "Aufträge (" + root.contracts.length + ")";
+                                font-size: 11px;
                                 font-weight: 700;
                                 color: Theme.text-secondary;
+                                vertical-alignment: center;
                             }
                             Text {
                                 text: root.contracts-collapsed ? "+" : "−";
-                                font-size: 11px;
-                                color: Theme.text-muted;
+                                font-size: 13px;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
                             }
                         }
                     }
 
                     if !root.contracts-collapsed : VerticalLayout {
-                        spacing: 3px;
+                        spacing: 4px;
                         for ct in root.contracts : HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 8px;
                             alignment: space-between;
                             Text {
-                                text: (ct.completed ? "✓ " : "• ") + ct.title;
-                                font-size: 10px;
-                                color: ct.completed ? Theme.text-muted : Theme.text-primary;
+                                text: (ct.completed ? "Erledigt: " : "• ") + ct.title;
+                                font-size: 12px;
+                                color: ct.completed ? #9aa5b6 : Theme.text-primary;
                                 overflow: elide;
                                 horizontal-stretch: 1;
+                                vertical-alignment: center;
                             }
                             if ct.meta != "" : Text {
                                 text: ct.meta;
-                                font-size: 10px;
-                                color: ct.is-auto ? Theme.accent : Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: ct.is-auto ? Theme.accent : #b4bcc8;
+                                vertical-alignment: center;
                             }
                             if root.interactive-mode && !ct.is-auto : Button {
-                                text: ct.completed ? "↺" : "✓";
-                                width: 24px;
-                                height: 20px;
+                                text: ct.completed ? "Öffnen" : "Fertig";
+                                height: 22px;
                                 clicked => { root.toggle-contract(ct.ulid, !ct.completed); }
                             }
                         }
@@ -501,14 +753,42 @@ export component OverlayWindow inherits Window {
                 }
             }
 
-            // Quick-Ping Ticker
+            // Quick-Ping Ticker (localized, with relative age)
             if root.show-pings && root.pings.length > 0 : VerticalLayout {
-                spacing: 2px;
-                for p in root.pings : Text {
-                    text: p.sender + ": " + p.text;
-                    font-size: 10px;
-                    color: Theme.accent;
-                    overflow: elide;
+                spacing: 4px;
+                for p in root.pings : Rectangle {
+                    border-radius: 6px;
+                    background: #161b24;
+                    border-width: 1px;
+                    border-color: p.level == 4 ? Theme.status-err
+                        : (p.level == 3 ? Theme.status-warn : Theme.accent);
+
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 8px;
+                        alignment: space-between;
+
+                        Text {
+                            text: p.sender + ": " + p.text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: p.level == 4 ? #ff8a8a
+                                : (p.level == 3 ? Theme.status-warn : Theme.accent);
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+
+                        if p.age-text != "" : Text {
+                            text: p.age-text;
+                            font-size: 11px;
+                            color: #9aa5b6;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
         }

@@ -2344,9 +2344,10 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Button { text: "Ready-Check"; clicked => { root.sync-start-ready-check(); } }
-                                Button { text: "Regroup"; clicked => { root.sync-send-ping("regroup"); } }
-                                Button { text: "Fuel"; clicked => { root.sync-send-ping("need_fuel"); } }
-                                Button { text: "Med"; clicked => { root.sync-send-ping("need_med"); } }
+                                Button { text: "Sammeln"; clicked => { root.sync-send-ping("regroup"); } }
+                                Button { text: "Treibstoff"; clicked => { root.sync-send-ping("need_fuel"); } }
+                                Button { text: "Med-Hilfe"; clicked => { root.sync-send-ping("need_med"); } }
+                                Button { text: "Feinde"; clicked => { root.sync-send-ping("hostiles"); } }
                             }
                         }
 
