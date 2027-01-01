@@ -12,7 +12,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -31,7 +31,18 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Install protoc
-        uses: arduino/setup-protoc@v3
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $protocDir = Join-Path $env:RUNNER_TEMP "protoc"
+          New-Item -ItemType Directory -Force -Path $protocDir | Out-Null
+          gh release download --repo protocolbuffers/protobuf --pattern "protoc-*-win64.zip" --dir $protocDir
+          $zip = Get-ChildItem -Path $protocDir -Filter "protoc-*-win64.zip" | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath $protocDir -Force
+          $binDir = Join-Path $protocDir "bin"
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $binDir "protoc.exe") --version
 
       - name: Run tests
         env:
