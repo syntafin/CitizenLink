@@ -1165,6 +1165,93 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         bp_link_wiki_db: "SC Wiki DB".into(),
         bp_link_sc_tools: "Star Citizen Tools".into(),
         bp_link_scmdb: "SCMDB".into(),
+        bp_btn_loading: match lang {
+            Language::De => "Lädt...",
+            Language::Fr => "Chargement...",
+            Language::En => "Loading...",
+        }
+        .into(),
+        bp_recipe_heading: match lang {
+            Language::De => "CRAFTING-REZEPT & CHARGEN-RECHNER",
+            Language::Fr => "RECETTE & CALCULATEUR DE LOT",
+            Language::En => "CRAFTING RECIPE & BATCH CALCULATOR",
+        }
+        .into(),
+        bp_batch_label: match lang {
+            Language::De => "Menge:",
+            Language::Fr => "Lot :",
+            Language::En => "Batch:",
+        }
+        .into(),
+        bp_total_time_label: match lang {
+            Language::De => "Gesamtzeit",
+            Language::Fr => "Temps total",
+            Language::En => "Total Time",
+        }
+        .into(),
+        bp_output_label: match lang {
+            Language::De => "Ergebnis:",
+            Language::Fr => "Résultat :",
+            Language::En => "Output:",
+        }
+        .into(),
+        bp_col_material: match lang {
+            Language::De => "Material",
+            Language::Fr => "Matériau",
+            Language::En => "Material",
+        }
+        .into(),
+        bp_col_slot: match lang {
+            Language::De => "Baugruppen-Slot",
+            Language::Fr => "Emplacement",
+            Language::En => "Assembly Slot",
+        }
+        .into(),
+        bp_col_locations: match lang {
+            Language::De => "Fundorte",
+            Language::Fr => "Lieux",
+            Language::En => "Locations",
+        }
+        .into(),
+        bp_col_single: "1×".into(),
+        bp_col_total: match lang {
+            Language::De => "Gesamt",
+            Language::Fr => "Total",
+            Language::En => "Total",
+        }
+        .into(),
+        bp_locations_loading: match lang {
+            Language::De => "Lade...",
+            Language::Fr => "Chargement...",
+            Language::En => "Loading...",
+        }
+        .into(),
+        bp_quality_heading: match lang {
+            Language::De => "QUALITÄTS-SIMULATOR (0-1000)",
+            Language::Fr => "SIMULATEUR DE QUALITÉ (0-1000)",
+            Language::En => "QUALITY SIMULATOR (0-1000)",
+        }
+        .into(),
+        bp_preset_min: "Minimal (0)".into(),
+        bp_preset_std: "Standard (500)".into(),
+        bp_preset_max: match lang {
+            Language::De => "Makellos (1000)",
+            Language::Fr => "Parfait (1000)",
+            Language::En => "Flawless (1000)",
+        }
+        .into(),
+        bp_slot_fixed_hint: match lang {
+            Language::De => "Fester Slot (keine Qualitäts-Skalierung)",
+            Language::Fr => "Emplacement fixe (sans bonus de qualité)",
+            Language::En => "Fixed slot (no quality scaling)",
+        }
+        .into(),
+        bp_total_impact_label: match lang {
+            Language::De => "Gesamt-Auswirkung auf Gegenstand",
+            Language::Fr => "Impact total sur l'objet",
+            Language::En => "Combined Item Impact",
+        }
+        .into(),
         dash_title: "Dashboard".into(),
         dash_subtitle: match lang {
             Language::De => "Live-Status, Telemetrie und aktuelle Nachrichten",
@@ -2030,13 +2117,6 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
             timestamp: ev.formatted_local_time_for(lang).into(),
             meta: ev.formatted_meta().into(),
             api_sent: ev.api_dispatched,
-            expanded: false,
-            lookup_state: 0,
-            category_text: "".into(),
-            craft_time_text: "".into(),
-            ingredients_text: "".into(),
-            dismantle_text: "".into(),
-            error_text: "".into(),
         })
         .collect();
     let bp_count = bp_items.len();

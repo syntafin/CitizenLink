@@ -13,6 +13,7 @@ use std::time::Duration;
 
 const HISTORY_FILE_NAME: &str = "blueprints.json";
 const INFO_CACHE_FILE_NAME: &str = "blueprint_info_cache.json";
+const INFO_CACHE_SCHEMA_VERSION: u32 = 2;
 const INFO_CACHE_FOUND_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const INFO_CACHE_NOT_FOUND_TTL_SECS: i64 = 24 * 60 * 60;
 const MAX_HISTORY_ENTRIES: usize = 500;
@@ -838,13 +839,135 @@ pub struct BlueprintIngredient {
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
+    pub resource_type_uuid: Option<String>,
+    #[serde(default)]
     pub quantity_scu: Option<f64>,
     #[serde(default)]
     pub quantity: Option<u64>,
+    #[serde(default)]
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlueprintModifierSpec {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub quality_min: Option<u32>,
+    #[serde(default)]
+    pub quality_max: Option<u32>,
+    #[serde(default)]
+    pub at_min_quality: Option<f64>,
+    #[serde(default)]
+    pub at_max_quality: Option<f64>,
+}
+
+impl BlueprintModifierSpec {
+    pub fn has_scaling(&self) -> bool {
+        matches!(
+            (
+                self.quality_min,
+                self.quality_max,
+                self.at_min_quality,
+                self.at_max_quality
+            ),
+            (Some(q_min), Some(q_max), Some(m_min), Some(m_max))
+                if q_max > q_min && (m_max - m_min).abs() > f64::EPSILON
+        )
+    }
+
+    pub fn multiplier_at(&self, quality: u32) -> Option<f64> {
+        let (Some(q_min), Some(q_max), Some(m_min), Some(m_max)) = (
+            self.quality_min,
+            self.quality_max,
+            self.at_min_quality,
+            self.at_max_quality,
+        ) else {
+            return None;
+        };
+        if q_max <= q_min {
+            return None;
+        }
+        let t = ((quality as f64 - q_min as f64) / (q_max as f64 - q_min as f64)).clamp(0.0, 1.0);
+        Some(m_min + t * (m_max - m_min))
+    }
+
+    pub fn delta_percent_at(&self, quality: u32) -> Option<f64> {
+        self.multiplier_at(quality).map(|m| (m - 1.0) * 100.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlueprintAssemblySlot {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub material_name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub resource_uuid: Option<String>,
+    #[serde(default)]
+    pub commodity_api_url: Option<String>,
+    #[serde(default)]
+    pub min_quality: u32,
+    #[serde(default)]
+    pub quantity_scu: Option<f64>,
+    #[serde(default)]
+    pub quantity: Option<u64>,
+    #[serde(default)]
+    pub modifiers: Vec<BlueprintModifierSpec>,
+}
+
+impl BlueprintAssemblySlot {
+    pub fn format_amount(&self, batch: u32, lang: Language) -> String {
+        let mult = batch.max(1);
+        if let Some(scu) = self.quantity_scu.filter(|&v| v > 0.0) {
+            format!("{} SCU", format_scu(scu * mult as f64))
+        } else if let Some(qty) = self.quantity.filter(|&v| v > 0) {
+            let unit = match lang {
+                Language::De => "Stk.",
+                Language::Fr | Language::En => "pcs",
+            };
+            format!("{} {unit}", qty.saturating_mul(mult as u64))
+        } else {
+            "-".to_string()
+        }
+    }
+
+    pub fn has_quality_scaling(&self) -> bool {
+        self.modifiers.iter().any(|m| m.has_scaling())
+    }
+}
+
+pub fn format_delta_percent(delta: f64) -> String {
+    if delta.abs() < 0.05 {
+        "±0.0%".to_string()
+    } else if delta > 0.0 {
+        format!("+{delta:.1}%")
+    } else {
+        format!("{delta:.1}%")
+    }
+}
+
+pub fn delta_level(delta: f64) -> i32 {
+    if delta > 0.05 {
+        1
+    } else if delta < -0.05 {
+        -1
+    } else {
+        0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlueprintRecipeInfo {
+    #[serde(default)]
+    pub uuid: Option<String>,
     pub output_name: String,
     #[serde(default)]
     pub category_label: Option<String>,
@@ -860,6 +983,8 @@ pub struct BlueprintRecipeInfo {
     pub ingredients: Vec<BlueprintIngredient>,
     #[serde(default)]
     pub dismantle_returns: Vec<BlueprintIngredient>,
+    #[serde(default)]
+    pub slots: Vec<BlueprintAssemblySlot>,
 }
 
 fn format_scu(value: f64) -> String {
@@ -891,6 +1016,7 @@ fn format_ingredient_list(items: &[BlueprintIngredient]) -> String {
 }
 
 impl BlueprintRecipeInfo {
+    #[allow(dead_code)]
     pub fn format_ingredients(&self) -> String {
         format_ingredient_list(&self.ingredients)
     }
@@ -899,11 +1025,13 @@ impl BlueprintRecipeInfo {
         format_ingredient_list(&self.dismantle_returns)
     }
 
-    pub fn format_craft_time(&self, _lang: Language) -> String {
+    pub fn format_craft_time_scaled(&self, batch: u32, _lang: Language) -> String {
+        let mult = batch.max(1) as u64;
         if let Some(secs) = self.craft_time_seconds.filter(|&s| s > 0) {
-            let hours = secs / 3600;
-            let mins = (secs % 3600) / 60;
-            let rem_secs = secs % 60;
+            let total = secs.saturating_mul(mult);
+            let hours = total / 3600;
+            let mins = (total % 3600) / 60;
+            let rem_secs = total % 60;
             let mut parts = Vec::new();
             if hours > 0 {
                 parts.push(format!("{hours} h"));
@@ -916,11 +1044,74 @@ impl BlueprintRecipeInfo {
             }
             return parts.join(" ");
         }
-        self.craft_time_label
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_string()
+        if mult == 1 {
+            self.craft_time_label
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn effective_slots(&self) -> Vec<BlueprintAssemblySlot> {
+        if !self.slots.is_empty() {
+            return self.slots.clone();
+        }
+        self.ingredients
+            .iter()
+            .filter(|i| !i.name.trim().is_empty())
+            .map(|i| BlueprintAssemblySlot {
+                key: String::new(),
+                name: String::new(),
+                material_name: i.name.trim().to_string(),
+                kind: i.kind.clone(),
+                resource_uuid: i.resource_type_uuid.clone(),
+                commodity_api_url: i.link.clone().filter(|u| u.starts_with("https://api.star-citizen.wiki/api/commodities/")),
+                min_quality: 0,
+                quantity_scu: i.quantity_scu,
+                quantity: i.quantity,
+                modifiers: Vec::new(),
+            })
+            .collect()
+    }
+
+    pub fn compute_combined_stats(&self, slot_qualities: &[u32]) -> Vec<(String, f64)> {
+        let mut order: Vec<(String, String, f64)> = Vec::new();
+        for (idx, slot) in self.slots.iter().enumerate() {
+            let quality = slot_qualities
+                .get(idx)
+                .copied()
+                .unwrap_or_else(|| 500u32.max(slot.min_quality));
+            for mod_spec in &slot.modifiers {
+                if !mod_spec.has_scaling() {
+                    continue;
+                }
+                let Some(mult) = mod_spec.multiplier_at(quality) else {
+                    continue;
+                };
+                let map_key = if !mod_spec.key.trim().is_empty() {
+                    mod_spec.key.trim().to_lowercase()
+                } else {
+                    mod_spec.name.trim().to_lowercase()
+                };
+                let label = if !mod_spec.name.trim().is_empty() {
+                    mod_spec.name.trim().to_string()
+                } else {
+                    mod_spec.key.trim().to_string()
+                };
+                if let Some(existing) = order.iter_mut().find(|(k, _, _)| *k == map_key) {
+                    existing.2 *= mult;
+                } else {
+                    order.push((map_key, label, mult));
+                }
+            }
+        }
+        order
+            .into_iter()
+            .map(|(_, label, product)| (label, (product - 1.0) * 100.0))
+            .collect()
     }
 }
 
@@ -955,7 +1146,14 @@ struct WikiBlueprintsResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct WikiBlueprintDetailResponse {
+    data: Option<WikiBlueprintItem>,
+}
+
+#[derive(Debug, Deserialize)]
 struct WikiBlueprintItem {
+    #[serde(default)]
+    uuid: Option<String>,
     #[serde(default)]
     output_name: String,
     #[serde(default)]
@@ -972,6 +1170,8 @@ struct WikiBlueprintItem {
     ingredients: Vec<BlueprintIngredient>,
     #[serde(default)]
     dismantle_returns: Vec<BlueprintIngredient>,
+    #[serde(default)]
+    tiers: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -980,9 +1180,227 @@ struct WikiBlueprintOutput {
     type_label: Option<String>,
 }
 
+fn parse_modifier_value(val: &serde_json::Value) -> Option<BlueprintModifierSpec> {
+    let obj = val.as_object()?;
+    let key = obj
+        .get("key")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if key.is_empty() && name.is_empty() {
+        return None;
+    }
+
+    // Laravel serializes empty associative arrays as `[]`, so only read object fields.
+    let (quality_min, quality_max) = obj
+        .get("quality_range")
+        .and_then(|v| v.as_object())
+        .map(|qr| {
+            (
+                qr.get("min").and_then(|v| v.as_u64()).map(|n| n as u32),
+                qr.get("max").and_then(|v| v.as_u64()).map(|n| n as u32),
+            )
+        })
+        .unwrap_or((None, None));
+
+    let (at_min_quality, at_max_quality) = obj
+        .get("modifier_range")
+        .and_then(|v| v.as_object())
+        .map(|mr| {
+            (
+                mr.get("at_min_quality").and_then(|v| v.as_f64()),
+                mr.get("at_max_quality").and_then(|v| v.as_f64()),
+            )
+        })
+        .unwrap_or((None, None));
+
+    Some(BlueprintModifierSpec {
+        key,
+        name,
+        quality_min,
+        quality_max,
+        at_min_quality,
+        at_max_quality,
+    })
+}
+
+fn collect_tier_slots(
+    node: &serde_json::Value,
+    group_key: &str,
+    group_name: &str,
+    group_modifiers: &[BlueprintModifierSpec],
+    commodity_by_uuid: &HashMap<String, String>,
+    commodity_by_name: &HashMap<String, String>,
+    out: &mut Vec<BlueprintAssemblySlot>,
+) {
+    let Some(obj) = node.as_object() else {
+        return;
+    };
+    let kind = obj
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+
+    if kind == "group" {
+        let next_name = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(group_name);
+        let next_key = obj
+            .get("key")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(next_name);
+        let parsed_mods: Vec<BlueprintModifierSpec> = obj
+            .get("modifiers")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(parse_modifier_value).collect())
+            .unwrap_or_default();
+        let active_mods = if parsed_mods.is_empty() {
+            group_modifiers
+        } else {
+            &parsed_mods
+        };
+        if let Some(children) = obj.get("children").and_then(|v| v.as_array()) {
+            for child in children {
+                collect_tier_slots(
+                    child,
+                    next_key,
+                    next_name,
+                    active_mods,
+                    commodity_by_uuid,
+                    commodity_by_name,
+                    out,
+                );
+            }
+        }
+        return;
+    }
+
+    if kind == "resource" || kind == "item" {
+        let material_name = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if material_name.is_empty() {
+            return;
+        }
+        let resource_uuid = obj
+            .get("uuid")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let min_quality = obj
+            .get("min_quality")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let quantity_scu = obj.get("quantity_scu").and_then(|v| v.as_f64());
+        let quantity = obj.get("quantity").and_then(|v| v.as_u64());
+
+        let commodity_api_url = if kind == "resource" {
+            resource_uuid
+                .as_deref()
+                .and_then(|u| commodity_by_uuid.get(u))
+                .or_else(|| commodity_by_name.get(&material_name.to_lowercase()))
+                .cloned()
+        } else {
+            None
+        };
+
+        out.push(BlueprintAssemblySlot {
+            key: group_key.trim().to_uppercase(),
+            name: group_name.trim().to_string(),
+            material_name,
+            kind: kind.to_string(),
+            resource_uuid,
+            commodity_api_url,
+            min_quality,
+            quantity_scu,
+            quantity,
+            modifiers: group_modifiers.to_vec(),
+        });
+        return;
+    }
+
+    if let Some(children) = obj.get("children").and_then(|v| v.as_array()) {
+        for child in children {
+            collect_tier_slots(
+                child,
+                group_key,
+                group_name,
+                group_modifiers,
+                commodity_by_uuid,
+                commodity_by_name,
+                out,
+            );
+        }
+    }
+}
+
 impl From<WikiBlueprintItem> for BlueprintRecipeInfo {
     fn from(item: WikiBlueprintItem) -> Self {
+        let mut commodity_by_uuid = HashMap::new();
+        let mut commodity_by_name = HashMap::new();
+        for ing in &item.ingredients {
+            if let Some(link) = ing
+                .link
+                .as_ref()
+                .filter(|u| u.starts_with("https://api.star-citizen.wiki/api/commodities/"))
+            {
+                if let Some(uuid) = ing.resource_type_uuid.as_ref() {
+                    commodity_by_uuid.insert(uuid.clone(), link.clone());
+                }
+                commodity_by_name.insert(ing.name.trim().to_lowercase(), link.clone());
+            }
+        }
+
+        let mut slots = Vec::new();
+        if let Some(req_root) = item
+            .tiers
+            .first()
+            .and_then(|t| t.get("requirements"))
+        {
+            collect_tier_slots(
+                req_root,
+                "",
+                "",
+                &[],
+                &commodity_by_uuid,
+                &commodity_by_name,
+                &mut slots,
+            );
+        }
+
+        if slots.is_empty() && !item.ingredients.is_empty() {
+            slots = item
+                .ingredients
+                .iter()
+                .filter(|i| !i.name.trim().is_empty())
+                .map(|i| BlueprintAssemblySlot {
+                    key: String::new(),
+                    name: String::new(),
+                    material_name: i.name.trim().to_string(),
+                    kind: i.kind.clone(),
+                    resource_uuid: i.resource_type_uuid.clone(),
+                    commodity_api_url: i.link.clone().filter(|u| {
+                        u.starts_with("https://api.star-citizen.wiki/api/commodities/")
+                    }),
+                    min_quality: 0,
+                    quantity_scu: i.quantity_scu,
+                    quantity: i.quantity,
+                    modifiers: Vec::new(),
+                })
+                .collect();
+        }
+
         Self {
+            uuid: item.uuid.filter(|u| !u.trim().is_empty()),
             output_name: item.output_name,
             category_label: item.output.and_then(|o| o.type_label),
             craft_time_seconds: item.craft_time_seconds,
@@ -991,6 +1409,7 @@ impl From<WikiBlueprintItem> for BlueprintRecipeInfo {
             game_version: item.game_version,
             ingredients: item.ingredients,
             dismantle_returns: item.dismantle_returns,
+            slots,
         }
     }
 }
@@ -1050,6 +1469,90 @@ pub fn parse_wiki_api_blueprints_response(
     }))
 }
 
+pub fn parse_wiki_api_blueprint_detail(
+    json_str: &str,
+) -> Result<Option<BlueprintRecipeInfo>, String> {
+    let parsed: WikiBlueprintDetailResponse = serde_json::from_str(json_str)
+        .map_err(|e| format!("Ungültige Wiki-API-Detailantwort: {e}"))?;
+    Ok(parsed.data.map(BlueprintRecipeInfo::from))
+}
+
+pub fn parse_commodity_mining_locations(json_str: &str, max_locations: usize) -> Vec<String> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return Vec::new();
+    };
+    let Some(locations) = root
+        .get("data")
+        .and_then(|d| d.get("locations"))
+        .and_then(|l| l.as_array())
+    else {
+        return Vec::new();
+    };
+
+    let mut ranked: Vec<(String, f64, f64)> = locations
+        .iter()
+        .filter_map(|loc| {
+            let name = loc.get("name").and_then(|v| v.as_str())?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let rel_prob = loc
+                .get("relative_probability_percent")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let grp_prob = loc
+                .get("group_probability_percent")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            Some((name.to_string(), rel_prob, grp_prob))
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    let mut result = Vec::new();
+    for (name, _, _) in ranked {
+        if !result.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&name)) {
+            result.push(name);
+            if result.len() >= max_locations {
+                break;
+            }
+        }
+    }
+    result
+}
+
+pub fn fetch_commodity_mining_locations(commodity_api_url: &str) -> Result<Vec<String>, String> {
+    let trimmed = commodity_api_url.trim();
+    if !trimmed.starts_with("https://api.star-citizen.wiki/api/commodities/") {
+        return Err("Ungültige Commodity-API-URL.".to_string());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+
+    let resp = agent
+        .get(trimmed)
+        .set("Accept", "application/json")
+        .set("User-Agent", "CitizenLink")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("HTTP {code}"),
+            ureq::Error::Transport(t) => t.to_string(),
+        })?;
+
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("Antwort konnte nicht gelesen werden: {e}"))?;
+
+    Ok(parse_commodity_mining_locations(&body, 3))
+}
+
 pub fn fetch_blueprint_recipe(name: &str) -> Result<Option<BlueprintRecipeInfo>, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -1078,7 +1581,30 @@ pub fn fetch_blueprint_recipe(name: &str) -> Result<Option<BlueprintRecipeInfo>,
         .into_string()
         .map_err(|e| format!("Antwort konnte nicht gelesen werden: {e}"))?;
 
-    parse_wiki_api_blueprints_response(&body, trimmed)
+    let Some(summary) = parse_wiki_api_blueprints_response(&body, trimmed)? else {
+        return Ok(None);
+    };
+
+    if let Some(uuid) = summary.uuid.as_deref().filter(|u| !u.is_empty()) {
+        let detail_url = format!(
+            "https://api.star-citizen.wiki/api/blueprints/{}",
+            encode_url_component(uuid)
+        );
+        if let Ok(detail_resp) = agent
+            .get(&detail_url)
+            .set("Accept", "application/json")
+            .set("User-Agent", "CitizenLink")
+            .call()
+        {
+            if let Ok(detail_body) = detail_resp.into_string() {
+                if let Ok(Some(detail)) = parse_wiki_api_blueprint_detail(&detail_body) {
+                    return Ok(Some(detail));
+                }
+            }
+        }
+    }
+
+    Ok(Some(summary))
 }
 
 pub fn info_cache_file_path() -> PathBuf {
@@ -1094,10 +1620,27 @@ struct CachedBlueprintEntry {
     recipe: Option<BlueprintRecipeInfo>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedCommodityLocations {
+    fetched_at_unix: i64,
+    #[serde(default)]
+    locations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct BlueprintInfoCacheFile {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    recipes: HashMap<String, CachedBlueprintEntry>,
+    #[serde(default)]
+    commodity_locations: HashMap<String, CachedCommodityLocations>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BlueprintInfoCache {
     path: PathBuf,
-    entries: HashMap<String, CachedBlueprintEntry>,
+    data: BlueprintInfoCacheFile,
 }
 
 impl BlueprintInfoCache {
@@ -1106,16 +1649,32 @@ impl BlueprintInfoCache {
     }
 
     pub fn load_from(path: PathBuf) -> Self {
-        let entries = fs::read_to_string(&path)
+        let data = fs::read_to_string(&path)
             .ok()
-            .and_then(|content| serde_json::from_str::<HashMap<String, CachedBlueprintEntry>>(&content).ok())
-            .unwrap_or_default();
-        Self { path, entries }
+            .and_then(|content| serde_json::from_str::<BlueprintInfoCacheFile>(&content).ok())
+            .filter(|file| file.schema_version == INFO_CACHE_SCHEMA_VERSION)
+            .unwrap_or_else(|| BlueprintInfoCacheFile {
+                schema_version: INFO_CACHE_SCHEMA_VERSION,
+                recipes: HashMap::new(),
+                commodity_locations: HashMap::new(),
+            });
+        Self { path, data }
+    }
+
+    fn save(&self) {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&self.data) {
+            let _ = fs::write(&self.path, json);
+        }
     }
 
     pub fn get_fresh(&self, name: &str, now_unix: i64) -> Option<&Option<BlueprintRecipeInfo>> {
         let key = normalize_blueprint_lookup_key(name);
-        let entry = self.entries.get(&key)?;
+        let entry = self.data.recipes.get(&key)?;
         let ttl = if entry.recipe.is_some() {
             INFO_CACHE_FOUND_TTL_SECS
         } else {
@@ -1128,26 +1687,55 @@ impl BlueprintInfoCache {
         }
     }
 
-    pub fn insert_and_save(&mut self, name: &str, recipe: Option<BlueprintRecipeInfo>, now_unix: i64) {
+    pub fn insert_and_save(
+        &mut self,
+        name: &str,
+        recipe: Option<BlueprintRecipeInfo>,
+        now_unix: i64,
+    ) {
         let key = normalize_blueprint_lookup_key(name);
         if key.is_empty() {
             return;
         }
-        self.entries.insert(
+        self.data.schema_version = INFO_CACHE_SCHEMA_VERSION;
+        self.data.recipes.insert(
             key,
             CachedBlueprintEntry {
                 fetched_at_unix: now_unix,
                 recipe,
             },
         );
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
+        self.save();
+    }
+
+    pub fn get_fresh_locations(&self, commodity_url: &str, now_unix: i64) -> Option<&Vec<String>> {
+        let entry = self.data.commodity_locations.get(commodity_url.trim())?;
+        if now_unix.saturating_sub(entry.fetched_at_unix) < INFO_CACHE_FOUND_TTL_SECS {
+            Some(&entry.locations)
+        } else {
+            None
         }
-        if let Ok(json) = serde_json::to_string_pretty(&self.entries) {
-            let _ = fs::write(&self.path, json);
+    }
+
+    pub fn insert_locations_and_save(
+        &mut self,
+        commodity_url: &str,
+        locations: Vec<String>,
+        now_unix: i64,
+    ) {
+        let key = commodity_url.trim();
+        if key.is_empty() {
+            return;
         }
+        self.data.schema_version = INFO_CACHE_SCHEMA_VERSION;
+        self.data.commodity_locations.insert(
+            key.to_string(),
+            CachedCommodityLocations {
+                fetched_at_unix: now_unix,
+                locations,
+            },
+        );
+        self.save();
     }
 }
 
@@ -1322,7 +1910,8 @@ mod tests {
             .expect("should match");
         assert_eq!(recipe.output_name, "Strata Helmet Levski Edition");
         assert_eq!(recipe.category_label.as_deref(), Some("Helmet (Armor)"));
-        assert_eq!(recipe.format_craft_time(Language::De), "3 min 20 s");
+        assert_eq!(recipe.format_craft_time_scaled(1, Language::De), "3 min 20 s");
+        assert_eq!(recipe.format_craft_time_scaled(5, Language::De), "16 min 40 s");
         assert_eq!(
             recipe.format_ingredients(),
             "0.03 SCU Corundum • 0.02 SCU Aslarite • 0.03 SCU Riccite"
@@ -1335,12 +1924,191 @@ mod tests {
         let cannon = parse_wiki_api_blueprints_response(json, "omnisky iii cannon")
             .expect("valid json")
             .expect("should match cannon");
-        assert_eq!(cannon.format_craft_time(Language::En), "9 min");
+        assert_eq!(cannon.format_craft_time_scaled(1, Language::En), "9 min");
         assert_eq!(cannon.format_ingredients(), "0.36 SCU Agricium • 7× Hadanite");
         assert_eq!(cannon.format_dismantle(), "0.18 SCU Agricium");
 
         let empty = parse_wiki_api_blueprints_response(r#"{"data":[]}"#, "Unknown Blueprint")
             .expect("valid empty json");
         assert!(empty.is_none());
+    }
+
+    #[test]
+    fn parses_detail_slots_quality_modifiers_and_empty_laravel_arrays() {
+        let abrade_json = r#"{
+            "data": {
+                "uuid": "22782818-beab-4e09-90c4-306c17192c06",
+                "output_name": "Abrade Scraper Module",
+                "craft_time_seconds": 240,
+                "ingredients": [
+                    {
+                        "name": "Iron",
+                        "kind": "resource",
+                        "resource_type_uuid": "f386a33c-ac9a-400a-a7b8-fe1fc7c8d270",
+                        "quantity_scu": 0.04,
+                        "link": "https://api.star-citizen.wiki/api/commodities/32c57a12-5de5-49b1-827a-9fd80278fbc4"
+                    },
+                    {
+                        "name": "Copper",
+                        "kind": "resource",
+                        "resource_type_uuid": "a789f57a-e12b-4bcd-8132-e0c03d84fc89",
+                        "quantity_scu": 0.04,
+                        "link": "https://api.star-citizen.wiki/api/commodities/d4ba4af8-80f1-4a8a-b8cd-5ba7e37c005c"
+                    },
+                    {
+                        "name": "Sadaryx",
+                        "kind": "item",
+                        "quantity": 4,
+                        "link": "https://api.star-citizen.wiki/api/items/51b456cd-e73e-42a8-b36e-0bf6fbe29ce6"
+                    }
+                ],
+                "tiers": [
+                    {
+                        "tier_index": 0,
+                        "requirements": {
+                            "kind": "root",
+                            "children": [
+                                {
+                                    "key": "CASE",
+                                    "kind": "group",
+                                    "name": "Case",
+                                    "children": [
+                                        { "kind": "resource", "name": "Iron", "uuid": "f386a33c-ac9a-400a-a7b8-fe1fc7c8d270", "min_quality": 1, "quantity_scu": 0.04 }
+                                    ],
+                                    "modifiers": [
+                                        { "key": "weapon_hullscraping_efficiency", "name": "Efficiency", "quality_range": { "min": 0, "max": 1000 }, "modifier_range": { "at_min_quality": 0.8, "at_max_quality": 1.2 } },
+                                        { "key": "weapon_hullscraping_radius", "name": "Radius", "quality_range": { "min": 0, "max": 1000 }, "modifier_range": { "at_min_quality": 0.95, "at_max_quality": 1.05 } }
+                                    ]
+                                },
+                                {
+                                    "key": "OCULAR ENHANCER",
+                                    "kind": "group",
+                                    "name": "Ocular Enhancer",
+                                    "children": [
+                                        { "kind": "item", "name": "Sadaryx", "uuid": "51b456cd-e73e-42a8-b36e-0bf6fbe29ce6", "min_quality": 1, "quantity": 4 }
+                                    ],
+                                    "modifiers": [
+                                        { "key": "weapon_hullscraping_radius", "name": "Radius", "quality_range": { "min": 0, "max": 1000 }, "modifier_range": { "at_min_quality": 0.9, "at_max_quality": 1.1 } }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }"#;
+
+        let abrade = parse_wiki_api_blueprint_detail(abrade_json)
+            .expect("should parse abrade detail")
+            .expect("some detail");
+        assert_eq!(abrade.slots.len(), 2);
+        assert_eq!(abrade.slots[0].key, "CASE");
+        assert_eq!(abrade.slots[0].min_quality, 1);
+        assert_eq!(
+            abrade.slots[0].commodity_api_url.as_deref(),
+            Some("https://api.star-citizen.wiki/api/commodities/32c57a12-5de5-49b1-827a-9fd80278fbc4")
+        );
+        assert_eq!(abrade.slots[0].format_amount(1, Language::De), "0.04 SCU");
+        assert_eq!(abrade.slots[0].format_amount(25, Language::De), "1 SCU");
+        assert_eq!(abrade.slots[1].format_amount(5, Language::De), "20 Stk.");
+        assert_eq!(abrade.slots[1].format_amount(5, Language::En), "20 pcs");
+        assert!(abrade.slots[1].commodity_api_url.is_none());
+
+        // Check quality interpolation at 0, 500, 1000
+        let eff = &abrade.slots[0].modifiers[0];
+        assert_eq!(format_delta_percent(eff.delta_percent_at(0).unwrap()), "-20.0%");
+        assert_eq!(format_delta_percent(eff.delta_percent_at(500).unwrap()), "±0.0%");
+        assert_eq!(format_delta_percent(eff.delta_percent_at(1000).unwrap()), "+20.0%");
+
+        // Combined Radius at Q1000 = 1.05 * 1.10 = 1.155 -> +15.5%
+        let combined = abrade.compute_combined_stats(&[1000, 1000]);
+        let radius = combined.iter().find(|(n, _)| n == "Radius").unwrap();
+        assert!((radius.1 - 15.5).abs() < 0.01);
+
+        // Laravel empty array `[]` for quality_range / modifier_range must not fail
+        let strata_json = r#"{
+            "data": {
+                "uuid": "a747fdac-acaa-4570-9c91-8e8c0a21fd0a",
+                "output_name": "Strata Helmet Levski Edition",
+                "craft_time_seconds": 200,
+                "ingredients": [],
+                "tiers": [
+                    {
+                        "tier_index": 0,
+                        "requirements": {
+                            "kind": "root",
+                            "children": [
+                                {
+                                    "key": "PLATING BARRIER",
+                                    "kind": "group",
+                                    "name": "Plating Barrier",
+                                    "children": [
+                                        { "kind": "resource", "name": "Riccite", "min_quality": 0, "quantity_scu": 0.03 }
+                                    ],
+                                    "modifiers": [
+                                        { "key": "armor_damagemitigation", "name": "Damage Mitigation", "quality_range": [], "modifier_range": [] }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }"#;
+        let strata = parse_wiki_api_blueprint_detail(strata_json)
+            .expect("must tolerate empty arrays")
+            .expect("some strata");
+        assert_eq!(strata.slots.len(), 1);
+        assert!(!strata.slots[0].has_quality_scaling());
+    }
+
+    #[test]
+    fn parses_mining_locations_sorted_and_deduplicated() {
+        let json = r#"{
+            "data": {
+                "locations": [
+                    { "name": "Aberdeen", "relative_probability_percent": 29.7, "group_probability_percent": 1.0 },
+                    { "name": "Hurston", "relative_probability_percent": 44.0, "group_probability_percent": 2.0 },
+                    { "name": "hurston", "relative_probability_percent": 40.0, "group_probability_percent": 2.0 },
+                    { "name": "Magda", "relative_probability_percent": 34.8, "group_probability_percent": 1.5 },
+                    { "name": "Ita", "relative_probability_percent": 34.7, "group_probability_percent": 1.4 }
+                ]
+            }
+        }"#;
+        assert_eq!(
+            parse_commodity_mining_locations(json, 3),
+            vec!["Hurston", "Magda", "Ita"]
+        );
+    }
+
+    #[test]
+    fn cache_v2_roundtrips_and_ignores_legacy_v1_files() {
+        let temp_path = std::env::temp_dir().join(format!(
+            "citizenlink_bp_cache_test_{}.json",
+            generate_id("c")
+        ));
+        // Write legacy v1 shape
+        fs::write(&temp_path, r#"{"strata helmet":{"fetched_at_unix":9999999999,"recipe":null}}"#)
+            .unwrap();
+        let mut cache = BlueprintInfoCache::load_from(temp_path.clone());
+        assert!(cache.get_fresh("Strata Helmet", 1000).is_none());
+
+        cache.insert_and_save("Strata Helmet", None, 1000);
+        cache.insert_locations_and_save(
+            "https://api.star-citizen.wiki/api/commodities/abc",
+            vec!["Hurston".to_string(), "Magda".to_string()],
+            1000,
+        );
+
+        let reloaded = BlueprintInfoCache::load_from(temp_path.clone());
+        assert!(reloaded.get_fresh("strata helmet", 1100).is_some());
+        assert_eq!(
+            reloaded
+                .get_fresh_locations("https://api.star-citizen.wiki/api/commodities/abc", 1100)
+                .map(Vec::as_slice),
+            Some(["Hurston".to_string(), "Magda".to_string()].as_slice())
+        );
+
+        let _ = fs::remove_file(temp_path);
     }
 }

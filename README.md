@@ -294,7 +294,7 @@ The compiled binary is written to `target\x86_64-pc-windows-msvc\release\citizen
 ```powershell
 New-Item -ItemType Directory -Force -Path target\release | Out-Null
 Copy-Item target\x86_64-pc-windows-msvc\release\citizenlink.exe target\release\citizenlink.exe -Force
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.6.2" installer.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.6.3" installer.iss
 ```
 
 The installer is output to `dist\CitizenLink-Setup.exe`.

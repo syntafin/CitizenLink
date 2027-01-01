@@ -53,13 +53,33 @@ export struct BlueprintHistoryItem {
     timestamp: string,
     meta: string,
     api-sent: bool,
-    expanded: bool,
-    lookup-state: int, // 0 = idle, 1 = loading, 2 = found, 3 = not-found, 4 = error
-    category-text: string,
-    craft-time-text: string,
-    ingredients-text: string,
-    dismantle-text: string,
-    error-text: string,
+}
+
+export struct BlueprintMaterialRow {
+    material-name: string,
+    min-quality-label: string,
+    slot-badge: string,
+    locations-text: string,
+    amount-single: string,
+    amount-total: string,
+    is-resource: bool,
+}
+
+export struct BlueprintModifierChip {
+    text: string,
+    level: int, // -1 = negative (red), 0 = neutral, 1 = positive (green)
+}
+
+export struct BlueprintQualitySlot {
+    slot-index: int,
+    slot-key: string,
+    material-name: string,
+    min-quality: int,
+    quality: int,
+    quality-text: string,
+    quality-level: int, // -1 = <500, 0 = 500, 1 = >500
+    has-scaling: bool,
+    modifiers: [BlueprintModifierChip],
 }
 
 export struct LedgerSummaryData {
@@ -553,6 +573,23 @@ export struct UiTexts {
     bp-link-wiki-db: string,
     bp-link-sc-tools: string,
     bp-link-scmdb: string,
+    bp-btn-loading: string,
+    bp-recipe-heading: string,
+    bp-batch-label: string,
+    bp-total-time-label: string,
+    bp-output-label: string,
+    bp-col-material: string,
+    bp-col-slot: string,
+    bp-col-locations: string,
+    bp-col-single: string,
+    bp-col-total: string,
+    bp-locations-loading: string,
+    bp-quality-heading: string,
+    bp-preset-min: string,
+    bp-preset-std: string,
+    bp-preset-max: string,
+    bp-slot-fixed-hint: string,
+    bp-total-impact-label: string,
 
     // Dashboard tab
     dash-title: string,

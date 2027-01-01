@@ -1,7 +1,10 @@
-import { Button, ScrollView } from "std-widgets.slint";
+import { Button, ScrollView, Slider } from "std-widgets.slint";
 import {
     Theme,
     BlueprintHistoryItem,
+    BlueprintMaterialRow,
+    BlueprintModifierChip,
+    BlueprintQualitySlot,
     LedgerSummaryData,
     LedgerSessionItem,
     LedgerTransactionItem,
@@ -61,10 +64,24 @@ export component MainWindow inherits Window {
     in property <EnvWidgetData> env-data;
     in property <SessionWidgetData> session-data;
 
-    // Blueprints feed
+    // Blueprints feed & detail panel
     in property <[BlueprintHistoryItem]> bp-history;
     in property <string> bp-count-label;
     in property <string> bp-feedback-text;
+    in property <string> bp-selected-key;
+    in property <int> bp-detail-state; // 0=closed, 1=loading, 2=found, 3=not-found, 4=error
+    in property <int> bp-loading-step;
+    in property <string> bp-detail-category;
+    in property <string> bp-detail-time-text;
+    in property <string> bp-detail-output-text;
+    in property <string> bp-detail-dismantle-text;
+    in property <string> bp-detail-error-text;
+    in property <int> bp-batch-count: 1;
+    in property <[BlueprintMaterialRow]> bp-materials;
+    in property <bool> bp-has-quality-slots;
+    in property <int> bp-quality-preset: 1; // 0=min, 1=std(500), 2=max(1000), -1=custom
+    in property <[BlueprintQualitySlot]> bp-quality-slots;
+    in property <[BlueprintModifierChip]> bp-total-stats;
 
     // Ledger / Bilanz
     in property <LedgerSummaryData> ledger-summary;
@@ -83,6 +100,10 @@ export component MainWindow inherits Window {
     callback clear-blueprints();
     callback toggle-blueprint-details(string, string);
     callback retry-blueprint-lookup(string);
+    callback select-blueprint-batch(int);
+    callback select-blueprint-quality-preset(int);
+    callback set-blueprint-slot-quality(int, int);
+    callback sync-blueprint-async();
     callback open-blueprint-link(string, int);
     callback copy-blueprint-name(string);
     callback select-ledger-env(string);
@@ -509,17 +530,19 @@ export component MainWindow inherits Window {
                         }
 
                         for item in root.bp-history : Rectangle {
+                            property <bool> is-selected: item.event-key == root.bp-selected-key && root.bp-detail-state > 0;
+
                             background: #1b1e23;
                             border-radius: 6px;
                             border-width: 1px;
-                            border-color: item.expanded ? Theme.border-strong : Theme.border-subtle;
+                            border-color: is-selected ? Theme.accent : Theme.border-subtle;
 
                             VerticalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
                                 padding-top: 8px;
                                 padding-bottom: 8px;
-                                spacing: 6px;
+                                spacing: 8px;
 
                                 VerticalLayout {
                                     spacing: 3px;
@@ -558,8 +581,9 @@ export component MainWindow inherits Window {
                                             }
 
                                             Button {
-                                                text: item.expanded ? root.tr.bp-btn-hide-details : root.tr.bp-btn-details;
-                                                height: 24px;
+                                                text: (is-selected && root.bp-detail-state == 1) ? root.tr.bp-btn-loading
+                                                    : (is-selected ? root.tr.bp-btn-hide-details : root.tr.bp-btn-details);
+                                                height: 26px;
                                                 clicked => { root.toggle-blueprint-details(item.event-key, item.name); }
                                             }
                                         }
@@ -573,79 +597,572 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if item.expanded : Rectangle {
+                                if is-selected : Rectangle {
                                     background: #16191e;
                                     border-radius: 6px;
                                     border-width: 1px;
                                     border-color: Theme.border-subtle;
 
                                     VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 8px;
+                                        padding: 12px;
+                                        spacing: 10px;
 
-                                        if item.lookup-state == 1 : MutedText {
-                                            text: root.tr.bp-lookup-loading;
-                                        }
+                                        // Loading state with animated progress bar (active only while loading)
+                                        if root.bp-detail-state == 1 : VerticalLayout {
+                                            spacing: 8px;
 
-                                        if item.lookup-state == 2 : VerticalLayout {
-                                            spacing: 6px;
-
-                                            if item.category-text != "" || item.craft-time-text != "" : HorizontalLayout {
-                                                spacing: 12px;
-                                                alignment: start;
-
-                                                if item.category-text != "" : Text {
-                                                    text: item.category-text;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                    color: Theme.text-secondary;
-                                                    vertical-alignment: center;
-                                                }
-
-                                                if item.craft-time-text != "" : Text {
-                                                    text: root.tr.bp-label-craft-time + ": " + item.craft-time-text;
-                                                    font-size: 11px;
-                                                    color: Theme.text-secondary;
-                                                    vertical-alignment: center;
-                                                }
+                                            Text {
+                                                text: root.tr.bp-lookup-loading;
+                                                font-size: 12px;
+                                                color: Theme.text-primary;
                                             }
 
-                                            if item.ingredients-text != "" : VerticalLayout {
-                                                spacing: 2px;
+                                            Rectangle {
+                                                height: 4px;
+                                                border-radius: 2px;
+                                                background: #262a33;
+                                                clip: true;
 
-                                                Text {
-                                                    text: root.tr.bp-label-ingredients;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                    color: Theme.accent;
+                                                Rectangle {
+                                                    width: parent.width * 0.3;
+                                                    height: parent.height;
+                                                    border-radius: 2px;
+                                                    background: Theme.accent;
+                                                    x: (parent.width - self.width) * (root.bp-loading-step / 3.0);
+                                                    animate x { duration: 300ms; easing: ease-in-out; }
                                                 }
-                                                Text {
-                                                    text: item.ingredients-text;
-                                                    font-size: 12px;
-                                                    color: Theme.text-primary;
-                                                    wrap: word-wrap;
-                                                }
-                                            }
-
-                                            if item.dismantle-text != "" : Text {
-                                                text: root.tr.bp-label-dismantle + ": " + item.dismantle-text;
-                                                font-size: 11px;
-                                                color: Theme.text-secondary;
-                                                wrap: word-wrap;
                                             }
                                         }
 
-                                        if item.lookup-state == 3 : MutedText {
+                                        // Found state: Recipe & Batch Calculator + Quality Simulator
+                                        if root.bp-detail-state == 2 : VerticalLayout {
+                                            spacing: 12px;
+
+                                            // Section A: Crafting Recipe & Batch Calculator
+                                            Rectangle {
+                                                background: #13161c;
+                                                border-radius: 6px;
+                                                border-width: 1px;
+                                                border-color: Theme.border-subtle;
+
+                                                VerticalLayout {
+                                                    padding: 12px;
+                                                    spacing: 10px;
+
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+                                                        alignment: space-between;
+
+                                                        HorizontalLayout {
+                                                            horizontal-stretch: 1;
+                                                            spacing: 8px;
+                                                            alignment: start;
+
+                                                            Text {
+                                                                text: root.tr.bp-recipe-heading;
+                                                                font-size: 11px;
+                                                                font-weight: 700;
+                                                                letter-spacing: 0.5px;
+                                                                color: Theme.accent;
+                                                                vertical-alignment: center;
+                                                            }
+
+                                                            if root.bp-detail-category != "" : Rectangle {
+                                                                height: 20px;
+                                                                y: (parent.height - self.height) / 2;
+                                                                border-radius: 4px;
+                                                                background: #1e232c;
+                                                                border-width: 1px;
+                                                                border-color: Theme.border-subtle;
+
+                                                                HorizontalLayout {
+                                                                    padding-left: 7px;
+                                                                    padding-right: 7px;
+                                                                    alignment: center;
+                                                                    Text {
+                                                                        text: root.bp-detail-category;
+                                                                        font-size: 10px;
+                                                                        font-weight: 600;
+                                                                        color: Theme.text-secondary;
+                                                                        vertical-alignment: center;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        HorizontalLayout {
+                                                            spacing: 4px;
+                                                            alignment: end;
+
+                                                            Text {
+                                                                text: root.tr.bp-batch-label;
+                                                                font-size: 11px;
+                                                                color: Theme.text-muted;
+                                                                vertical-alignment: center;
+                                                            }
+                                                            ChoicePill {
+                                                                label: "1×";
+                                                                height: 24px;
+                                                                min-width: 38px;
+                                                                selected: root.bp-batch-count == 1;
+                                                                clicked => { root.select-blueprint-batch(1); }
+                                                            }
+                                                            ChoicePill {
+                                                                label: "2×";
+                                                                height: 24px;
+                                                                min-width: 38px;
+                                                                selected: root.bp-batch-count == 2;
+                                                                clicked => { root.select-blueprint-batch(2); }
+                                                            }
+                                                            ChoicePill {
+                                                                label: "5×";
+                                                                height: 24px;
+                                                                min-width: 38px;
+                                                                selected: root.bp-batch-count == 5;
+                                                                clicked => { root.select-blueprint-batch(5); }
+                                                            }
+                                                            ChoicePill {
+                                                                label: "10×";
+                                                                height: 24px;
+                                                                min-width: 42px;
+                                                                selected: root.bp-batch-count == 10;
+                                                                clicked => { root.select-blueprint-batch(10); }
+                                                            }
+                                                            ChoicePill {
+                                                                label: "25×";
+                                                                height: 24px;
+                                                                min-width: 42px;
+                                                                selected: root.bp-batch-count == 25;
+                                                                clicked => { root.select-blueprint-batch(25); }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Summary bar
+                                                    Rectangle {
+                                                        background: #181c23;
+                                                        border-radius: 5px;
+                                                        border-width: 1px;
+                                                        border-color: #252a34;
+
+                                                        HorizontalLayout {
+                                                            padding-left: 10px;
+                                                            padding-right: 10px;
+                                                            padding-top: 7px;
+                                                            padding-bottom: 7px;
+                                                            alignment: space-between;
+                                                            spacing: 10px;
+
+                                                            Text {
+                                                                text: root.bp-detail-time-text;
+                                                                font-size: 12px;
+                                                                font-weight: 600;
+                                                                color: Theme.text-primary;
+                                                                vertical-alignment: center;
+                                                            }
+
+                                                            Text {
+                                                                text: root.tr.bp-output-label + " " + root.bp-detail-output-text;
+                                                                font-size: 12px;
+                                                                font-weight: 600;
+                                                                color: Theme.accent;
+                                                                vertical-alignment: center;
+                                                                overflow: elide;
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Material Table Header
+                                                    VerticalLayout {
+                                                        spacing: 0px;
+
+                                                        HorizontalLayout {
+                                                            padding-left: 6px;
+                                                            padding-right: 6px;
+                                                            padding-bottom: 6px;
+                                                            spacing: 8px;
+
+                                                            Text {
+                                                                horizontal-stretch: 28;
+                                                                preferred-width: 0px;
+                                                                min-width: 110px;
+                                                                text: root.tr.bp-col-material;
+                                                                font-size: 11px;
+                                                                font-weight: 600;
+                                                                color: Theme.text-muted;
+                                                            }
+                                                            Text {
+                                                                horizontal-stretch: 24;
+                                                                preferred-width: 0px;
+                                                                min-width: 96px;
+                                                                text: root.tr.bp-col-slot;
+                                                                font-size: 11px;
+                                                                font-weight: 600;
+                                                                color: Theme.text-muted;
+                                                            }
+                                                            Text {
+                                                                horizontal-stretch: 24;
+                                                                preferred-width: 0px;
+                                                                min-width: 84px;
+                                                                text: root.tr.bp-col-locations;
+                                                                font-size: 11px;
+                                                                font-weight: 600;
+                                                                color: Theme.text-muted;
+                                                            }
+                                                            Text {
+                                                                horizontal-stretch: 12;
+                                                                preferred-width: 0px;
+                                                                min-width: 58px;
+                                                                text: root.tr.bp-col-single;
+                                                                font-size: 11px;
+                                                                font-weight: 600;
+                                                                color: Theme.text-muted;
+                                                                horizontal-alignment: right;
+                                                            }
+                                                            Text {
+                                                                horizontal-stretch: 12;
+                                                                preferred-width: 0px;
+                                                                min-width: 64px;
+                                                                text: root.bp-batch-count > 1 ? (root.bp-batch-count + "×") : root.tr.bp-col-total;
+                                                                font-size: 11px;
+                                                                font-weight: 600;
+                                                                color: Theme.accent;
+                                                                horizontal-alignment: right;
+                                                            }
+                                                        }
+
+                                                        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                                                        for mat in root.bp-materials : VerticalLayout {
+                                                            spacing: 0px;
+
+                                                            HorizontalLayout {
+                                                                padding-left: 6px;
+                                                                padding-right: 6px;
+                                                                padding-top: 8px;
+                                                                padding-bottom: 8px;
+                                                                spacing: 8px;
+
+                                                                HorizontalLayout {
+                                                                    horizontal-stretch: 28;
+                                                                    preferred-width: 0px;
+                                                                    min-width: 110px;
+                                                                    spacing: 6px;
+                                                                    alignment: start;
+
+                                                                    Text {
+                                                                        text: mat.material-name;
+                                                                        font-size: 12px;
+                                                                        font-weight: 600;
+                                                                        color: mat.is-resource ? Theme.status-warn : Theme.accent;
+                                                                        vertical-alignment: center;
+                                                                        overflow: elide;
+                                                                    }
+                                                                    if mat.min-quality-label != "" : Text {
+                                                                        text: mat.min-quality-label;
+                                                                        font-size: 11px;
+                                                                        color: Theme.text-muted;
+                                                                        vertical-alignment: center;
+                                                                    }
+                                                                }
+
+                                                                HorizontalLayout {
+                                                                    horizontal-stretch: 24;
+                                                                    preferred-width: 0px;
+                                                                    min-width: 96px;
+                                                                    alignment: start;
+
+                                                                    if mat.slot-badge != "" : Rectangle {
+                                                                        height: 20px;
+                                                                        y: (parent.height - self.height) / 2;
+                                                                        border-radius: 4px;
+                                                                        background: #1e232c;
+                                                                        border-width: 1px;
+                                                                        border-color: Theme.border-subtle;
+
+                                                                        HorizontalLayout {
+                                                                            padding-left: 7px;
+                                                                            padding-right: 7px;
+                                                                            alignment: center;
+
+                                                                            Text {
+                                                                                text: mat.slot-badge;
+                                                                                font-size: 10px;
+                                                                                font-weight: 700;
+                                                                                color: Theme.text-secondary;
+                                                                                vertical-alignment: center;
+                                                                                overflow: elide;
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    if mat.slot-badge == "" : Text {
+                                                                        text: "-";
+                                                                        font-size: 11px;
+                                                                        color: Theme.text-muted;
+                                                                        vertical-alignment: center;
+                                                                    }
+                                                                }
+
+                                                                Text {
+                                                                    horizontal-stretch: 24;
+                                                                    preferred-width: 0px;
+                                                                    min-width: 84px;
+                                                                    text: mat.locations-text;
+                                                                    font-size: 11px;
+                                                                    color: mat.locations-text == "-" ? Theme.text-muted : Theme.text-secondary;
+                                                                    vertical-alignment: center;
+                                                                    wrap: word-wrap;
+                                                                }
+
+                                                                Text {
+                                                                    horizontal-stretch: 12;
+                                                                    preferred-width: 0px;
+                                                                    min-width: 58px;
+                                                                    text: mat.amount-single;
+                                                                    font-size: 12px;
+                                                                    color: Theme.text-primary;
+                                                                    vertical-alignment: center;
+                                                                    horizontal-alignment: right;
+                                                                }
+
+                                                                Text {
+                                                                    horizontal-stretch: 12;
+                                                                    preferred-width: 0px;
+                                                                    min-width: 64px;
+                                                                    text: mat.amount-total;
+                                                                    font-size: 12px;
+                                                                    font-weight: 700;
+                                                                    color: Theme.accent;
+                                                                    vertical-alignment: center;
+                                                                    horizontal-alignment: right;
+                                                                }
+                                                            }
+
+                                                            Rectangle { height: 1px; background: #22262e; }
+                                                        }
+                                                    }
+
+                                                    if root.bp-detail-dismantle-text != "" : Text {
+                                                        text: root.tr.bp-label-dismantle + ": " + root.bp-detail-dismantle-text;
+                                                        font-size: 11px;
+                                                        color: Theme.text-secondary;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                            }
+
+                                            // Section B: Quality Simulator (0-1000)
+                                            if root.bp-has-quality-slots : Rectangle {
+                                                background: #13161c;
+                                                border-radius: 6px;
+                                                border-width: 1px;
+                                                border-color: Theme.border-subtle;
+
+                                                VerticalLayout {
+                                                    padding: 12px;
+                                                    spacing: 10px;
+
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+                                                        alignment: space-between;
+
+                                                        Text {
+                                                            text: root.tr.bp-quality-heading;
+                                                            font-size: 11px;
+                                                            font-weight: 700;
+                                                            letter-spacing: 0.5px;
+                                                            color: Theme.status-warn;
+                                                            vertical-alignment: center;
+                                                        }
+
+                                                        HorizontalLayout {
+                                                            spacing: 6px;
+                                                            alignment: end;
+
+                                                            ChoicePill {
+                                                                label: root.tr.bp-preset-min;
+                                                                height: 24px;
+                                                                min-width: 72px;
+                                                                selected: root.bp-quality-preset == 0;
+                                                                clicked => { root.select-blueprint-quality-preset(0); }
+                                                            }
+                                                            ChoicePill {
+                                                                label: root.tr.bp-preset-std;
+                                                                height: 24px;
+                                                                min-width: 84px;
+                                                                selected: root.bp-quality-preset == 1;
+                                                                clicked => { root.select-blueprint-quality-preset(1); }
+                                                            }
+                                                            ChoicePill {
+                                                                label: root.tr.bp-preset-max;
+                                                                height: 24px;
+                                                                min-width: 84px;
+                                                                selected: root.bp-quality-preset == 2;
+                                                                clicked => { root.select-blueprint-quality-preset(2); }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    for slot in root.bp-quality-slots : Rectangle {
+                                                        background: #181c23;
+                                                        border-radius: 6px;
+                                                        border-width: 1px;
+                                                        border-color: #252a34;
+
+                                                        VerticalLayout {
+                                                            padding: 10px;
+                                                            spacing: 6px;
+
+                                                            HorizontalLayout {
+                                                                alignment: space-between;
+                                                                spacing: 8px;
+
+                                                                HorizontalLayout {
+                                                                    spacing: 6px;
+                                                                    alignment: start;
+
+                                                                    Text {
+                                                                        text: slot.slot-key;
+                                                                        font-size: 12px;
+                                                                        font-weight: 700;
+                                                                        color: Theme.text-primary;
+                                                                        vertical-alignment: center;
+                                                                    }
+                                                                    Text {
+                                                                        text: "(" + slot.material-name + ")";
+                                                                        font-size: 12px;
+                                                                        color: Theme.text-secondary;
+                                                                        vertical-alignment: center;
+                                                                    }
+                                                                }
+
+                                                                if slot.has-scaling : Text {
+                                                                    text: slot.quality-text;
+                                                                    font-size: 12px;
+                                                                    font-weight: 700;
+                                                                    color: slot.quality-level > 0 ? Theme.status-ok
+                                                                        : (slot.quality-level < 0 ? Theme.status-err : Theme.status-warn);
+                                                                    vertical-alignment: center;
+                                                                }
+                                                            }
+
+                                                            if slot.has-scaling : VerticalLayout {
+                                                                spacing: 6px;
+
+                                                                Slider {
+                                                                    minimum: slot.min-quality;
+                                                                    maximum: 1000;
+                                                                    value: slot.quality;
+                                                                    changed(v) => {
+                                                                        root.set-blueprint-slot-quality(slot.slot-index, Math.round(v));
+                                                                    }
+                                                                }
+
+                                                                HorizontalLayout {
+                                                                    spacing: 6px;
+                                                                    alignment: start;
+
+                                                                    for chip in slot.modifiers : Rectangle {
+                                                                        height: 22px;
+                                                                        border-radius: 4px;
+                                                                        background: #14171d;
+                                                                        border-width: 1px;
+                                                                        border-color: Theme.border-subtle;
+
+                                                                        HorizontalLayout {
+                                                                            padding-left: 8px;
+                                                                            padding-right: 8px;
+                                                                            alignment: center;
+
+                                                                            Text {
+                                                                                text: chip.text;
+                                                                                font-size: 11px;
+                                                                                font-weight: 600;
+                                                                                color: chip.level > 0 ? Theme.status-ok
+                                                                                    : (chip.level < 0 ? Theme.status-err : Theme.text-secondary);
+                                                                                vertical-alignment: center;
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            if !slot.has-scaling : Text {
+                                                                text: root.tr.bp-slot-fixed-hint;
+                                                                font-size: 11px;
+                                                                color: Theme.text-muted;
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Combined Item Impact summary bar
+                                                    if root.bp-total-stats.length > 0 : Rectangle {
+                                                        background: #181c23;
+                                                        border-radius: 5px;
+                                                        border-width: 1px;
+                                                        border-color: Theme.border-strong;
+
+                                                        HorizontalLayout {
+                                                            padding-left: 10px;
+                                                            padding-right: 10px;
+                                                            padding-top: 8px;
+                                                            padding-bottom: 8px;
+                                                            spacing: 10px;
+                                                            alignment: space-between;
+
+                                                            Text {
+                                                                text: root.tr.bp-total-impact-label;
+                                                                font-size: 11px;
+                                                                font-weight: 700;
+                                                                color: Theme.text-secondary;
+                                                                vertical-alignment: center;
+                                                            }
+
+                                                            HorizontalLayout {
+                                                                spacing: 6px;
+                                                                alignment: end;
+
+                                                                for stat in root.bp-total-stats : Rectangle {
+                                                                    height: 22px;
+                                                                    border-radius: 4px;
+                                                                    background: #12151a;
+                                                                    border-width: 1px;
+                                                                    border-color: stat.level > 0 ? Theme.status-ok
+                                                                        : (stat.level < 0 ? Theme.status-err : Theme.border-subtle);
+
+                                                                    HorizontalLayout {
+                                                                        padding-left: 8px;
+                                                                        padding-right: 8px;
+                                                                        alignment: center;
+
+                                                                        Text {
+                                                                            text: stat.text;
+                                                                            font-size: 11px;
+                                                                            font-weight: 700;
+                                                                            color: stat.level > 0 ? Theme.status-ok
+                                                                                : (stat.level < 0 ? Theme.status-err : Theme.text-secondary);
+                                                                            vertical-alignment: center;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if root.bp-detail-state == 3 : MutedText {
                                             text: root.tr.bp-lookup-not-found;
                                         }
 
-                                        if item.lookup-state == 4 : HorizontalLayout {
+                                        if root.bp-detail-state == 4 : HorizontalLayout {
                                             spacing: 10px;
                                             alignment: space-between;
 
                                             Text {
                                                 horizontal-stretch: 1;
-                                                text: root.tr.bp-lookup-error-prefix + item.error-text;
+                                                text: root.tr.bp-lookup-error-prefix + root.bp-detail-error-text;
                                                 font-size: 12px;
                                                 color: Theme.status-err;
                                                 wrap: word-wrap;

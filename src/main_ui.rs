@@ -16,10 +16,11 @@ use crate::log_watcher::{find_star_citizen_process, LogWatcher, StarCitizenProce
 use crate::parser::apply_log_line;
 use crate::secret_store;
 use crate::settings_ui::{
-    build_ui_texts, BlueprintHistoryItem, CombatWidgetData, ContractWidgetData, EnvWidgetData,
-    IconCache, LedgerSessionItem, LedgerSummaryData, LedgerTransactionItem, MainWindow,
-    PerfWidgetData, QuantumWidgetData, SessionWidgetData, ShipWidgetData, VitalsWidgetData,
-    WidgetRowPair, WidgetTexts, WidgetWeaponItem,
+    build_ui_texts, BlueprintHistoryItem, BlueprintMaterialRow, BlueprintModifierChip,
+    BlueprintQualitySlot, CombatWidgetData, ContractWidgetData, EnvWidgetData, IconCache,
+    LedgerSessionItem, LedgerSummaryData, LedgerTransactionItem, MainWindow, PerfWidgetData,
+    QuantumWidgetData, SessionWidgetData, ShipWidgetData, VitalsWidgetData, WidgetRowPair,
+    WidgetTexts, WidgetWeaponItem,
 };
 use crate::state::{
     build_preview_fixture, normalize_env_name, GameMode, PresenceState, PreviewScenario,
@@ -29,7 +30,10 @@ use crate::telemetry::{
     TelemetryConnectionState, TelemetrySnapshot,
 };
 use chrono::{DateTime, Local, Utc};
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode as SlintTimerMode, VecModel};
+use slint::{
+    ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode as SlintTimerMode, VecModel,
+    Weak,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1223,6 +1227,32 @@ fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
     win.set_ledger_transactions(ModelRc::new(VecModel::from(tx_items)));
 }
 
+struct MainUiModels {
+    bp_history: Rc<VecModel<BlueprintHistoryItem>>,
+    bp_materials: Rc<VecModel<BlueprintMaterialRow>>,
+    bp_quality_slots: Rc<VecModel<BlueprintQualitySlot>>,
+    bp_total_stats: Rc<VecModel<BlueprintModifierChip>>,
+}
+
+impl MainUiModels {
+    fn new(win: &MainWindow) -> Self {
+        let bp_history = Rc::new(VecModel::default());
+        let bp_materials = Rc::new(VecModel::default());
+        let bp_quality_slots = Rc::new(VecModel::default());
+        let bp_total_stats = Rc::new(VecModel::default());
+        win.set_bp_history(ModelRc::from(bp_history.clone()));
+        win.set_bp_materials(ModelRc::from(bp_materials.clone()));
+        win.set_bp_quality_slots(ModelRc::from(bp_quality_slots.clone()));
+        win.set_bp_total_stats(ModelRc::from(bp_total_stats.clone()));
+        Self {
+            bp_history,
+            bp_materials,
+            bp_quality_slots,
+            bp_total_stats,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum BlueprintLookupState {
     Loading,
@@ -1238,10 +1268,18 @@ struct MainAppState {
     log_watcher: LogWatcher,
     log_state: PresenceState,
     bp_history: Vec<BlueprintEvent>,
-    bp_expanded_keys: HashSet<String>,
+    bp_history_sig: Option<(i32, Vec<(String, String, bool)>)>,
+    bp_selected_key: Option<String>,
+    bp_selected_name: Option<String>,
+    bp_batch_count: u32,
+    bp_slot_qualities: Vec<u32>,
+    bp_slot_qualities_for: Option<String>,
+    bp_loading_step: i32,
     bp_info_cache: Arc<Mutex<BlueprintInfoCache>>,
     bp_lookup_states: Arc<Mutex<HashMap<String, BlueprintLookupState>>>,
+    bp_locations_loading: Arc<Mutex<HashSet<String>>>,
     bp_feedback: Option<(String, Instant)>,
+    bp_last_lang: Option<i32>,
     economy_store: EconomyStore,
     economy_mtime: Option<SystemTime>,
     active_proc: Option<StarCitizenProcess>,
@@ -1276,6 +1314,7 @@ impl MainAppState {
         let bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
         let bp_info_cache = Arc::new(Mutex::new(BlueprintInfoCache::load_default()));
         let bp_lookup_states = Arc::new(Mutex::new(HashMap::new()));
+        let bp_locations_loading = Arc::new(Mutex::new(HashSet::new()));
         let economy_store = EconomyStore::load_default();
         let economy_mtime = fs::metadata(economy_store.path())
             .and_then(|m| m.modified())
@@ -1298,10 +1337,18 @@ impl MainAppState {
             log_watcher,
             log_state,
             bp_history,
-            bp_expanded_keys: HashSet::new(),
+            bp_history_sig: None,
+            bp_selected_key: None,
+            bp_selected_name: None,
+            bp_batch_count: 1,
+            bp_slot_qualities: Vec::new(),
+            bp_slot_qualities_for: None,
+            bp_loading_step: 0,
             bp_info_cache,
             bp_lookup_states,
+            bp_locations_loading,
             bp_feedback: None,
+            bp_last_lang: None,
             economy_store,
             economy_mtime,
             active_proc,
@@ -1314,7 +1361,65 @@ impl MainAppState {
         }
     }
 
-    fn ensure_blueprint_lookup(&self, name: &str, force: bool) {
+    fn ensure_commodity_locations(&self, recipe: &BlueprintRecipeInfo, weak_win: &Weak<MainWindow>) {
+        let now_unix = Utc::now().timestamp();
+        let mut to_fetch = Vec::new();
+        {
+            let Ok(cache) = self.bp_info_cache.lock() else {
+                return;
+            };
+            let Ok(mut loading) = self.bp_locations_loading.lock() else {
+                return;
+            };
+            for slot in &recipe.slots {
+                if slot.kind != "resource" {
+                    continue;
+                }
+                let Some(url) = slot
+                    .commodity_api_url
+                    .as_deref()
+                    .filter(|u| u.starts_with("https://api.star-citizen.wiki/api/commodities/"))
+                else {
+                    continue;
+                };
+                if cache.get_fresh_locations(url, now_unix).is_some() {
+                    continue;
+                }
+                if loading.insert(url.to_string()) {
+                    to_fetch.push(url.to_string());
+                    if to_fetch.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if to_fetch.is_empty() {
+            return;
+        }
+
+        let cache_arc = Arc::clone(&self.bp_info_cache);
+        let loading_arc = Arc::clone(&self.bp_locations_loading);
+        let weak_thread = weak_win.clone();
+        thread::spawn(move || {
+            for url in to_fetch {
+                let done_unix = Utc::now().timestamp();
+                if let Ok(locs) = blueprints::fetch_commodity_mining_locations(&url) {
+                    if let Ok(mut cache) = cache_arc.lock() {
+                        cache.insert_locations_and_save(&url, locs, done_unix);
+                    }
+                }
+                if let Ok(mut loading) = loading_arc.lock() {
+                    loading.remove(&url);
+                }
+            }
+            let _ = weak_thread.upgrade_in_event_loop(|w| {
+                w.invoke_sync_blueprint_async();
+            });
+        });
+    }
+
+    fn ensure_blueprint_lookup(&self, name: &str, force: bool, weak_win: &Weak<MainWindow>) {
         let key = blueprints::normalize_blueprint_lookup_key(name);
         if key.is_empty() {
             return;
@@ -1323,25 +1428,32 @@ impl MainAppState {
 
         if !force {
             if let Ok(states) = self.bp_lookup_states.lock() {
-                if matches!(
-                    states.get(&key),
-                    Some(
-                        BlueprintLookupState::Loading
-                            | BlueprintLookupState::Found(_)
-                            | BlueprintLookupState::NotFound
-                    )
-                ) {
-                    return;
+                match states.get(&key) {
+                    Some(BlueprintLookupState::Found(recipe)) => {
+                        let r = recipe.clone();
+                        drop(states);
+                        self.ensure_commodity_locations(&r, weak_win);
+                        return;
+                    }
+                    Some(BlueprintLookupState::Loading | BlueprintLookupState::NotFound) => {
+                        return;
+                    }
+                    _ => {}
                 }
             }
             if let Ok(cache) = self.bp_info_cache.lock() {
                 if let Some(cached) = cache.get_fresh(name, now_unix) {
+                    let recipe_opt = cached.clone();
+                    drop(cache);
                     if let Ok(mut states) = self.bp_lookup_states.lock() {
-                        let next_state = match cached {
+                        let next_state = match &recipe_opt {
                             Some(recipe) => BlueprintLookupState::Found(recipe.clone()),
                             None => BlueprintLookupState::NotFound,
                         };
                         states.insert(key, next_state);
+                    }
+                    if let Some(recipe) = recipe_opt {
+                        self.ensure_commodity_locations(&recipe, weak_win);
                     }
                     return;
                 }
@@ -1355,11 +1467,15 @@ impl MainAppState {
         let name_owned = name.trim().to_string();
         let cache_arc = Arc::clone(&self.bp_info_cache);
         let states_arc = Arc::clone(&self.bp_lookup_states);
+        let loading_arc = Arc::clone(&self.bp_locations_loading);
+        let weak_thread = weak_win.clone();
         thread::spawn(move || {
             let result = blueprints::fetch_blueprint_recipe(&name_owned);
             let done_unix = Utc::now().timestamp();
+            let mut found_recipe = None;
             match result {
                 Ok(Some(recipe)) => {
+                    found_recipe = Some(recipe.clone());
                     if let Ok(mut states) = states_arc.lock() {
                         states.insert(key, BlueprintLookupState::Found(recipe.clone()));
                     }
@@ -1381,7 +1497,80 @@ impl MainAppState {
                     }
                 }
             }
+
+            let _ = weak_thread.upgrade_in_event_loop(|w| {
+                w.invoke_sync_blueprint_async();
+            });
+
+            // Immediately fetch mining locations in the same background worker if not cached yet.
+            if let Some(recipe) = found_recipe {
+                let mut to_fetch = Vec::new();
+                if let (Ok(cache), Ok(mut loading)) = (cache_arc.lock(), loading_arc.lock()) {
+                    let loc_now = Utc::now().timestamp();
+                    for slot in &recipe.slots {
+                        if slot.kind != "resource" {
+                            continue;
+                        }
+                        if let Some(url) = slot.commodity_api_url.as_deref() {
+                            if cache.get_fresh_locations(url, loc_now).is_none()
+                                && loading.insert(url.to_string())
+                            {
+                                to_fetch.push(url.to_string());
+                                if to_fetch.len() >= 6 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !to_fetch.is_empty() {
+                    for url in to_fetch {
+                        let loc_done = Utc::now().timestamp();
+                        if let Ok(locs) = blueprints::fetch_commodity_mining_locations(&url) {
+                            if let Ok(mut cache) = cache_arc.lock() {
+                                cache.insert_locations_and_save(&url, locs, loc_done);
+                            }
+                        }
+                        if let Ok(mut loading) = loading_arc.lock() {
+                            loading.remove(&url);
+                        }
+                    }
+                    let _ = weak_thread.upgrade_in_event_loop(|w| {
+                        w.invoke_sync_blueprint_async();
+                    });
+                }
+            }
         });
+    }
+
+    fn selected_recipe(&self) -> Option<BlueprintRecipeInfo> {
+        let name = self.bp_selected_name.as_deref()?;
+        let key = blueprints::normalize_blueprint_lookup_key(name);
+        if let Ok(states) = self.bp_lookup_states.lock() {
+            if let Some(BlueprintLookupState::Found(recipe)) = states.get(&key) {
+                return Some(recipe.clone());
+            }
+        }
+        let now_unix = Utc::now().timestamp();
+        if let Ok(cache) = self.bp_info_cache.lock() {
+            if let Some(Some(recipe)) = cache.get_fresh(name, now_unix) {
+                return Some(recipe.clone());
+            }
+        }
+        None
+    }
+
+    fn ensure_slot_qualities(&mut self, lookup_key: &str, recipe: &BlueprintRecipeInfo) {
+        if self.bp_slot_qualities_for.as_deref() != Some(lookup_key)
+            || self.bp_slot_qualities.len() != recipe.slots.len()
+        {
+            self.bp_slot_qualities = recipe
+                .slots
+                .iter()
+                .map(|s| 500u32.max(s.min_quality).min(1000))
+                .collect();
+            self.bp_slot_qualities_for = Some(lookup_key.to_string());
+        }
     }
 
     fn direct_wiki_db_url(&self, name: &str) -> Option<String> {
@@ -1438,9 +1627,327 @@ impl MainAppState {
     }
 }
 
-fn sync_main_window(win: &MainWindow, st: &MainAppState, icons: &IconCache) {
+fn lang_id(lang: Language) -> i32 {
+    match lang {
+        Language::De => 0,
+        Language::En => 1,
+        Language::Fr => 2,
+    }
+}
+
+fn quality_level(quality: u32) -> i32 {
+    if quality > 500 {
+        1
+    } else if quality < 500 {
+        -1
+    } else {
+        0
+    }
+}
+
+fn build_quality_slot_item(
+    idx: usize,
+    slot: &blueprints::BlueprintAssemblySlot,
+    quality: u32,
+) -> BlueprintQualitySlot {
+    let clamped = quality.clamp(slot.min_quality.min(1000), 1000);
+    let mods: Vec<BlueprintModifierChip> = slot
+        .modifiers
+        .iter()
+        .filter(|m| m.has_scaling())
+        .filter_map(|m| {
+            let delta = m.delta_percent_at(clamped)?;
+            let label = if !m.name.trim().is_empty() {
+                m.name.trim()
+            } else {
+                m.key.trim()
+            };
+            Some(BlueprintModifierChip {
+                text: format!("{label}: {}", blueprints::format_delta_percent(delta)).into(),
+                level: blueprints::delta_level(delta),
+            })
+        })
+        .collect();
+    let display_key = if !slot.key.trim().is_empty() {
+        slot.key.trim()
+    } else {
+        slot.name.trim()
+    };
+    BlueprintQualitySlot {
+        slot_index: idx as i32,
+        slot_key: display_key.into(),
+        material_name: slot.material_name.as_str().into(),
+        min_quality: slot.min_quality.min(1000) as i32,
+        quality: clamped as i32,
+        quality_text: format!("{clamped} / 1000").into(),
+        quality_level: quality_level(clamped),
+        has_scaling: !mods.is_empty(),
+        modifiers: ModelRc::new(VecModel::from(mods)),
+    }
+}
+
+fn compute_quality_preset(slots: &[blueprints::BlueprintAssemblySlot], qualities: &[u32]) -> i32 {
+    let scaling: Vec<(u32, u32)> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.has_quality_scaling())
+        .filter_map(|(i, s)| Some((s.min_quality.min(1000), *qualities.get(i)?)))
+        .collect();
+    if scaling.is_empty() {
+        return 1;
+    }
+    if scaling.iter().all(|&(min_q, q)| q == min_q) {
+        0
+    } else if scaling.iter().all(|&(min_q, q)| q == 500u32.max(min_q)) {
+        1
+    } else if scaling.iter().all(|&(_, q)| q == 1000) {
+        2
+    } else {
+        -1
+    }
+}
+
+fn build_combined_stat_chips(
+    recipe: &BlueprintRecipeInfo,
+    slot_qualities: &[u32],
+) -> Vec<BlueprintModifierChip> {
+    recipe
+        .compute_combined_stats(slot_qualities)
+        .into_iter()
+        .map(|(label, delta)| BlueprintModifierChip {
+            text: format!("{label}: {}", blueprints::format_delta_percent(delta)).into(),
+            level: blueprints::delta_level(delta),
+        })
+        .collect()
+}
+
+fn sync_blueprint_history_if_dirty(
+    win: &MainWindow,
+    st: &mut MainAppState,
+    models: &MainUiModels,
+    lang: Language,
+) {
+    let lid = lang_id(lang);
+    let sig_items: Vec<(String, String, bool)> = st
+        .bp_history
+        .iter()
+        .map(|ev| {
+            (
+                ev.event_key.clone(),
+                ev.formatted_local_time_for(lang),
+                ev.api_dispatched,
+            )
+        })
+        .collect();
+    let new_sig = (lid, sig_items);
+    if st.bp_history_sig.as_ref() == Some(&new_sig) {
+        return;
+    }
+
+    let bp_items: Vec<BlueprintHistoryItem> = st
+        .bp_history
+        .iter()
+        .zip(new_sig.1.iter())
+        .map(|(ev, (_, formatted_time, _))| BlueprintHistoryItem {
+            event_key: ev.event_key.clone().into(),
+            name: ev.name.clone().into(),
+            timestamp: formatted_time.as_str().into(),
+            meta: ev.formatted_meta().into(),
+            api_sent: ev.api_dispatched,
+        })
+        .collect();
+
+    let count_label = if bp_items.is_empty() {
+        String::new()
+    } else {
+        format!("({})", bp_items.len())
+    };
+    models.bp_history.set_vec(bp_items);
+    win.set_bp_count_label(count_label.into());
+    st.bp_history_sig = Some(new_sig);
+}
+
+fn sync_blueprint_detail(
+    win: &MainWindow,
+    st: &mut MainAppState,
+    models: &MainUiModels,
+    lang: Language,
+) {
+    let Some(sel_key) = st.bp_selected_key.clone() else {
+        win.set_bp_selected_key("".into());
+        win.set_bp_detail_state(0);
+        return;
+    };
+    let Some(sel_name) = st.bp_selected_name.clone() else {
+        win.set_bp_selected_key("".into());
+        win.set_bp_detail_state(0);
+        return;
+    };
+
+    win.set_bp_selected_key(sel_key.into());
+    win.set_bp_batch_count(st.bp_batch_count as i32);
+
+    let lookup_key = blueprints::normalize_blueprint_lookup_key(&sel_name);
+    let now_unix = Utc::now().timestamp();
+    let state_opt = st
+        .bp_lookup_states
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&lookup_key).cloned());
+
+    let resolved = state_opt.or_else(|| {
+        st.bp_info_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.get_fresh(&sel_name, now_unix).cloned())
+            .map(|opt| match opt {
+                Some(r) => BlueprintLookupState::Found(r),
+                None => BlueprintLookupState::NotFound,
+            })
+    });
+
+    match resolved {
+        Some(BlueprintLookupState::Loading) | None => {
+            win.set_bp_detail_state(1);
+            win.set_bp_loading_step(st.bp_loading_step);
+            win.set_bp_has_quality_slots(false);
+        }
+        Some(BlueprintLookupState::NotFound) => {
+            win.set_bp_detail_state(3);
+            win.set_bp_has_quality_slots(false);
+            models.bp_materials.set_vec(Vec::new());
+            models.bp_quality_slots.set_vec(Vec::new());
+            models.bp_total_stats.set_vec(Vec::new());
+        }
+        Some(BlueprintLookupState::Error(err)) => {
+            win.set_bp_detail_state(4);
+            win.set_bp_detail_error_text(err.into());
+            win.set_bp_has_quality_slots(false);
+        }
+        Some(BlueprintLookupState::Found(recipe)) => {
+            win.set_bp_detail_state(2);
+            win.set_bp_detail_category(recipe.category_label.as_deref().unwrap_or("").into());
+
+            let batch = st.bp_batch_count.max(1);
+            let time_label = match lang {
+                Language::De => format!("Gesamtzeit ({batch}×):"),
+                Language::Fr => format!("Temps total ({batch}×) :"),
+                Language::En => format!("Total time ({batch}×):"),
+            };
+            let time_val = recipe.format_craft_time_scaled(batch, lang);
+            let time_text = if time_val.is_empty() {
+                String::new()
+            } else {
+                format!("{time_label} {time_val}")
+            };
+            win.set_bp_detail_time_text(time_text.into());
+            win.set_bp_detail_output_text(format!("{batch}× {}", recipe.output_name).into());
+            win.set_bp_detail_dismantle_text(recipe.format_dismantle().into());
+
+            let effective_slots = recipe.effective_slots();
+            let cache_guard = st.bp_info_cache.lock().ok();
+            let loading_guard = st.bp_locations_loading.lock().ok();
+            let loading_label = match lang {
+                Language::De => "Lade...",
+                Language::Fr => "Chargement...",
+                Language::En => "Loading...",
+            };
+
+            let mat_rows: Vec<BlueprintMaterialRow> = effective_slots
+                .iter()
+                .map(|slot| {
+                    let min_q_label = if slot.min_quality > 0 {
+                        format!("(min. Q{})", slot.min_quality)
+                    } else {
+                        String::new()
+                    };
+                    let loc_text = if slot.kind == "resource" {
+                        if let Some(url) = slot.commodity_api_url.as_deref() {
+                            if let Some(locs) = cache_guard
+                                .as_ref()
+                                .and_then(|c| c.get_fresh_locations(url, now_unix))
+                            {
+                                if locs.is_empty() {
+                                    "-".to_string()
+                                } else {
+                                    locs.join(" • ")
+                                }
+                            } else if loading_guard.as_ref().is_some_and(|l| l.contains(url)) {
+                                loading_label.to_string()
+                            } else {
+                                "-".to_string()
+                            }
+                        } else {
+                            "-".to_string()
+                        }
+                    } else {
+                        "-".to_string()
+                    };
+
+                    BlueprintMaterialRow {
+                        material_name: slot.material_name.as_str().into(),
+                        min_quality_label: min_q_label.into(),
+                        slot_badge: slot.key.as_str().into(),
+                        locations_text: loc_text.into(),
+                        amount_single: slot.format_amount(1, lang).into(),
+                        amount_total: slot.format_amount(batch, lang).into(),
+                        is_resource: slot.kind == "resource",
+                    }
+                })
+                .collect();
+            drop(cache_guard);
+            drop(loading_guard);
+            models.bp_materials.set_vec(mat_rows);
+
+            // Quality simulator slots (only populated from tier slots)
+            if recipe.slots.is_empty() {
+                win.set_bp_has_quality_slots(false);
+                models.bp_quality_slots.set_vec(Vec::new());
+                models.bp_total_stats.set_vec(Vec::new());
+            } else {
+                st.ensure_slot_qualities(&lookup_key, &recipe);
+                let has_any_scaling = recipe.slots.iter().any(|s| s.has_quality_scaling());
+                win.set_bp_has_quality_slots(has_any_scaling);
+                if has_any_scaling {
+                    let q_slots: Vec<BlueprintQualitySlot> = recipe
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| {
+                            let q = st
+                                .bp_slot_qualities
+                                .get(i)
+                                .copied()
+                                .unwrap_or_else(|| 500u32.max(s.min_quality));
+                            build_quality_slot_item(i, s, q)
+                        })
+                        .collect();
+                    let preset = compute_quality_preset(&recipe.slots, &st.bp_slot_qualities);
+                    win.set_bp_quality_preset(preset);
+                    models.bp_quality_slots.set_vec(q_slots);
+                    models
+                        .bp_total_stats
+                        .set_vec(build_combined_stat_chips(&recipe, &st.bp_slot_qualities));
+                } else {
+                    models.bp_quality_slots.set_vec(Vec::new());
+                    models.bp_total_stats.set_vec(Vec::new());
+                }
+            }
+        }
+    }
+}
+
+fn sync_main_window(
+    win: &MainWindow,
+    st: &mut MainAppState,
+    models: &MainUiModels,
+    icons: &IconCache,
+) {
     let lang = Language::from_config_str(&st.config.language);
     let tr = lang.strings();
+    let lid = lang_id(lang);
+    let lang_changed = st.bp_last_lang != Some(lid);
+    st.bp_last_lang = Some(lid);
 
     win.set_tr(build_ui_texts(lang));
     win.set_wt(build_widget_texts(lang));
@@ -1548,92 +2055,30 @@ fn sync_main_window(win: &MainWindow, st: &MainAppState, icons: &IconCache) {
         st.config.widgets.show_session_auec_delta,
     ));
 
-    // Blueprints feed
+    // Blueprints feedback expiry & dirty-tracked history sync (keeps detail sliders alive!)
+    let feedback_expired = st
+        .bp_feedback
+        .as_ref()
+        .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(3500));
+    if feedback_expired {
+        st.bp_feedback = None;
+    }
     let feedback_text = st
         .bp_feedback
         .as_ref()
-        .filter(|(_, at)| at.elapsed() < Duration::from_millis(3500))
         .map(|(msg, _)| msg.as_str())
         .unwrap_or("");
     win.set_bp_feedback_text(feedback_text.into());
 
-    let now_unix = Utc::now().timestamp();
-    let lookup_guard = st.bp_lookup_states.lock().ok();
-    let cache_guard = st.bp_info_cache.lock().ok();
+    sync_blueprint_history_if_dirty(win, st, models, lang);
 
-    let bp_items: Vec<BlueprintHistoryItem> = st
-        .bp_history
-        .iter()
-        .map(|ev| {
-            let expanded = st.bp_expanded_keys.contains(&ev.event_key);
-            let key = blueprints::normalize_blueprint_lookup_key(&ev.name);
-            let (lookup_state, category_text, craft_time_text, ingredients_text, dismantle_text, error_text) =
-                if !expanded {
-                    (0, String::new(), String::new(), String::new(), String::new(), String::new())
-                } else if let Some(state) = lookup_guard.as_ref().and_then(|g| g.get(&key)) {
-                    match state {
-                        BlueprintLookupState::Loading => {
-                            (1, String::new(), String::new(), String::new(), String::new(), String::new())
-                        }
-                        BlueprintLookupState::Found(recipe) => (
-                            2,
-                            recipe.category_label.clone().unwrap_or_default(),
-                            recipe.format_craft_time(lang),
-                            recipe.format_ingredients(),
-                            recipe.format_dismantle(),
-                            String::new(),
-                        ),
-                        BlueprintLookupState::NotFound => {
-                            (3, String::new(), String::new(), String::new(), String::new(), String::new())
-                        }
-                        BlueprintLookupState::Error(err) => {
-                            (4, String::new(), String::new(), String::new(), String::new(), err.clone())
-                        }
-                    }
-                } else if let Some(cached) = cache_guard.as_ref().and_then(|c| c.get_fresh(&ev.name, now_unix)) {
-                    match cached {
-                        Some(recipe) => (
-                            2,
-                            recipe.category_label.clone().unwrap_or_default(),
-                            recipe.format_craft_time(lang),
-                            recipe.format_ingredients(),
-                            recipe.format_dismantle(),
-                            String::new(),
-                        ),
-                        None => {
-                            (3, String::new(), String::new(), String::new(), String::new(), String::new())
-                        }
-                    }
-                } else {
-                    (0, String::new(), String::new(), String::new(), String::new(), String::new())
-                };
-
-            BlueprintHistoryItem {
-                event_key: ev.event_key.clone().into(),
-                name: ev.name.clone().into(),
-                timestamp: ev.formatted_local_time_for(lang).into(),
-                meta: ev.formatted_meta().into(),
-                api_sent: ev.api_dispatched,
-                expanded,
-                lookup_state,
-                category_text: category_text.into(),
-                craft_time_text: craft_time_text.into(),
-                ingredients_text: ingredients_text.into(),
-                dismantle_text: dismantle_text.into(),
-                error_text: error_text.into(),
-            }
-        })
-        .collect();
-    drop(lookup_guard);
-    drop(cache_guard);
-
-    let count_label = if bp_items.is_empty() {
-        String::new()
-    } else {
-        format!("({})", bp_items.len())
-    };
-    win.set_bp_count_label(count_label.into());
-    win.set_bp_history(ModelRc::new(VecModel::from(bp_items)));
+    // Only animate the loading indicator when the detail panel is actively loading.
+    if win.get_bp_detail_state() == 1 {
+        st.bp_loading_step = (st.bp_loading_step + 1) % 4;
+        win.set_bp_loading_step(st.bp_loading_step);
+    } else if lang_changed && st.bp_selected_key.is_some() {
+        sync_blueprint_detail(win, st, models, lang);
+    }
 
     // Ledger / Bilanz
     sync_ledger_ui(win, st, lang);
@@ -1649,19 +2094,25 @@ pub fn run_main_window(initial_tab: i32) {
     win.set_active_tab(initial_tab.clamp(0, 2));
 
     let icons = Rc::new(IconCache::load());
+    let models = Rc::new(MainUiModels::new(&win));
     let state = Rc::new(RefCell::new(MainAppState::new()));
 
-    sync_main_window(&win, &state.borrow(), &icons);
+    {
+        let mut st = state.borrow_mut();
+        sync_main_window(&win, &mut st, &models, &icons);
+    }
 
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_toggle_presence_paused(move || {
             let next_paused = !is_presence_paused();
             set_presence_paused(next_paused);
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st_rc.borrow(), &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
@@ -1680,68 +2131,178 @@ pub fn run_main_window(initial_tab: i32) {
     }
     {
         let st_rc = Rc::clone(&state);
-        let icons_rc = Rc::clone(&icons);
+        let models_rc = Rc::clone(&models);
         let weak = win.as_weak();
         win.on_refresh_blueprints(move || {
-            let mut st = st_rc.borrow_mut();
-            st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+                let lang = Language::from_config_str(&st.config.language);
+                sync_blueprint_history_if_dirty(&w, &mut st, &models_rc, lang);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
-        let icons_rc = Rc::clone(&icons);
+        let models_rc = Rc::clone(&models);
         let weak = win.as_weak();
         win.on_clear_blueprints(move || {
             let mut store = BlueprintHistoryStore::load_default();
             let _ = store.clear();
-            let mut st = st_rc.borrow_mut();
-            st.bp_history.clear();
-            st.bp_expanded_keys.clear();
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                st.bp_history.clear();
+                st.bp_selected_key = None;
+                st.bp_selected_name = None;
+                st.bp_slot_qualities.clear();
+                st.bp_slot_qualities_for = None;
+                let lang = Language::from_config_str(&st.config.language);
+                sync_blueprint_history_if_dirty(&w, &mut st, &models_rc, lang);
+                sync_blueprint_detail(&w, &mut st, &models_rc, lang);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
-        let icons_rc = Rc::clone(&icons);
+        let models_rc = Rc::clone(&models);
         let weak = win.as_weak();
         win.on_toggle_blueprint_details(move |event_key, name| {
-            let mut st = st_rc.borrow_mut();
-            let key_str = event_key.to_string();
-            let now_expanded = if st.bp_expanded_keys.contains(&key_str) {
-                st.bp_expanded_keys.remove(&key_str);
-                false
-            } else {
-                st.bp_expanded_keys.insert(key_str);
-                true
-            };
-            if now_expanded {
-                st.ensure_blueprint_lookup(name.as_str(), false);
-            }
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                let key_str = event_key.to_string();
+                let closing = st.bp_selected_key.as_deref() == Some(key_str.as_str());
+                if closing {
+                    st.bp_selected_key = None;
+                    st.bp_selected_name = None;
+                } else {
+                    st.bp_selected_key = Some(key_str);
+                    st.bp_selected_name = Some(name.to_string());
+                    st.bp_loading_step = 0;
+                    st.ensure_blueprint_lookup(name.as_str(), false, &weak);
+                }
+                let lang = Language::from_config_str(&st.config.language);
+                sync_blueprint_detail(&w, &mut st, &models_rc, lang);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
-        let icons_rc = Rc::clone(&icons);
+        let models_rc = Rc::clone(&models);
         let weak = win.as_weak();
         win.on_retry_blueprint_lookup(move |name| {
-            let st = st_rc.borrow();
-            st.ensure_blueprint_lookup(name.as_str(), true);
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                st.bp_loading_step = 0;
+                st.ensure_blueprint_lookup(name.as_str(), true, &weak);
+                let lang = Language::from_config_str(&st.config.language);
+                sync_blueprint_detail(&w, &mut st, &models_rc, lang);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
-        let icons_rc = Rc::clone(&icons);
+        let models_rc = Rc::clone(&models);
+        let weak = win.as_weak();
+        win.on_sync_blueprint_async(move || {
+            if let Some(w) = weak.upgrade() {
+                let mut st = st_rc.borrow_mut();
+                let lang = Language::from_config_str(&st.config.language);
+                sync_blueprint_detail(&w, &mut st, &models_rc, lang);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
+        let weak = win.as_weak();
+        win.on_select_blueprint_batch(move |batch| {
+            let clamped = match batch {
+                2 => 2,
+                5 => 5,
+                10 => 10,
+                25 => 25,
+                _ => 1,
+            };
+            if let Some(w) = weak.upgrade() {
+                let mut st = st_rc.borrow_mut();
+                st.bp_batch_count = clamped;
+                let lang = Language::from_config_str(&st.config.language);
+                sync_blueprint_detail(&w, &mut st, &models_rc, lang);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
+        let weak = win.as_weak();
+        win.on_select_blueprint_quality_preset(move |preset| {
+            if let Some(w) = weak.upgrade() {
+                let mut st = st_rc.borrow_mut();
+                if let Some(recipe) = st.selected_recipe() {
+                    st.bp_slot_qualities = recipe
+                        .slots
+                        .iter()
+                        .map(|s| match preset {
+                            0 => s.min_quality.min(1000),
+                            2 => 1000,
+                            _ => 500u32.max(s.min_quality).min(1000),
+                        })
+                        .collect();
+                    if let Some(name) = st.bp_selected_name.as_deref() {
+                        st.bp_slot_qualities_for =
+                            Some(blueprints::normalize_blueprint_lookup_key(name));
+                    }
+                    let lang = Language::from_config_str(&st.config.language);
+                    sync_blueprint_detail(&w, &mut st, &models_rc, lang);
+                }
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
+        let weak = win.as_weak();
+        win.on_set_blueprint_slot_quality(move |slot_idx, raw_q| {
+            if let Some(w) = weak.upgrade() {
+                let mut st = st_rc.borrow_mut();
+                let Some(recipe) = st.selected_recipe() else {
+                    return;
+                };
+                let idx = slot_idx as usize;
+                let Some(slot) = recipe.slots.get(idx) else {
+                    return;
+                };
+                let lookup_key = st
+                    .bp_selected_name
+                    .as_deref()
+                    .map(blueprints::normalize_blueprint_lookup_key)
+                    .unwrap_or_default();
+                st.ensure_slot_qualities(&lookup_key, &recipe);
+                let clamped = (raw_q.max(0) as u32).clamp(slot.min_quality.min(1000), 1000);
+                if st.bp_slot_qualities.get(idx).copied() == Some(clamped) {
+                    return;
+                }
+                if let Some(entry) = st.bp_slot_qualities.get_mut(idx) {
+                    *entry = clamped;
+                }
+                // Update only the affected row so the active Slint Slider stays alive mid-drag!
+                if idx < models_rc.bp_quality_slots.row_count() {
+                    models_rc
+                        .bp_quality_slots
+                        .set_row_data(idx, build_quality_slot_item(idx, slot, clamped));
+                }
+                models_rc
+                    .bp_total_stats
+                    .set_vec(build_combined_stat_chips(&recipe, &st.bp_slot_qualities));
+                w.set_bp_quality_preset(compute_quality_preset(
+                    &recipe.slots,
+                    &st.bp_slot_qualities,
+                ));
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
         let weak = win.as_weak();
         win.on_open_blueprint_link(move |name, site_idx| {
             let Some(site) = BlueprintInfoSite::from_index(site_idx) else {
@@ -1771,17 +2332,16 @@ pub fn run_main_window(initial_tab: i32) {
                         Language::En => "SCMDB opened in browser".to_string(),
                     }
                 };
-                st.bp_feedback = Some((msg, Instant::now()));
+                st.bp_feedback = Some((msg.clone(), Instant::now()));
+                if let Some(w) = weak.upgrade() {
+                    w.set_bp_feedback_text(msg.into());
+                }
             }
             alerts::open_url_in_browser(&url);
-            if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
-            }
         });
     }
     {
         let st_rc = Rc::clone(&state);
-        let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_copy_blueprint_name(move |name| {
             let name_str = name.as_str().trim();
@@ -1800,102 +2360,108 @@ pub fn run_main_window(initial_tab: i32) {
                     Language::En => "Failed to copy to clipboard".to_string(),
                 }
             };
-            st.bp_feedback = Some((msg, Instant::now()));
+            st.bp_feedback = Some((msg.clone(), Instant::now()));
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                w.set_bp_feedback_text(msg.into());
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_select_ledger_env(move |env_str| {
-            let mut st = st_rc.borrow_mut();
-            st.ledger_selected_env = normalize_env_name(env_str.as_str());
-            st.ledger_selected_session_id = None;
-            st.ledger_confirm_clear = false;
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                st.ledger_selected_env = normalize_env_name(env_str.as_str());
+                st.ledger_selected_session_id = None;
+                st.ledger_confirm_clear = false;
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_select_ledger_timeframe(move |idx| {
-            let mut st = st_rc.borrow_mut();
-            st.ledger_timeframe = LedgerTimeframe::from_index(idx);
-            st.ledger_selected_session_id = None;
-            st.ledger_confirm_clear = false;
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                st.ledger_timeframe = LedgerTimeframe::from_index(idx);
+                st.ledger_selected_session_id = None;
+                st.ledger_confirm_clear = false;
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_select_ledger_tx_filter(move |idx| {
-            let mut st = st_rc.borrow_mut();
-            st.ledger_tx_filter = TxFilter::from_index(idx);
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                st.ledger_tx_filter = TxFilter::from_index(idx);
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_select_ledger_session(move |session_id| {
-            let mut st = st_rc.borrow_mut();
-            let id_str = session_id.as_str();
-            if id_str.is_empty() || st.ledger_selected_session_id.as_deref() == Some(id_str) {
-                st.ledger_selected_session_id = None;
-            } else {
-                st.ledger_selected_session_id = Some(id_str.to_string());
-            }
-            st.ledger_confirm_clear = false;
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                let id_str = session_id.as_str();
+                if id_str.is_empty() || st.ledger_selected_session_id.as_deref() == Some(id_str) {
+                    st.ledger_selected_session_id = None;
+                } else {
+                    st.ledger_selected_session_id = Some(id_str.to_string());
+                }
+                st.ledger_confirm_clear = false;
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_refresh_ledger(move || {
-            let mut st = st_rc.borrow_mut();
-            st.ledger_confirm_clear = false;
-            st.active_proc = find_star_citizen_process();
-            st.reload_economy_if_changed(true);
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                st.ledger_confirm_clear = false;
+                st.active_proc = find_star_citizen_process();
+                st.reload_economy_if_changed(true);
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_clear_ledger_env(move || {
-            let mut st = st_rc.borrow_mut();
-            if !st.ledger_confirm_clear {
-                st.ledger_confirm_clear = true;
-            } else {
-                let target_env = st.ledger_selected_env.clone();
-                let _ = st.economy_store.clear_env(&target_env);
-                st.economy_mtime = fs::metadata(st.economy_store.path())
-                    .and_then(|m| m.modified())
-                    .ok();
-                st.ledger_confirm_clear = false;
-            }
             if let Some(w) = weak.upgrade() {
-                sync_main_window(&w, &st, &icons_rc);
+                let mut st = st_rc.borrow_mut();
+                if !st.ledger_confirm_clear {
+                    st.ledger_confirm_clear = true;
+                } else {
+                    let target_env = st.ledger_selected_env.clone();
+                    let _ = st.economy_store.clear_env(&target_env);
+                    st.economy_mtime = fs::metadata(st.economy_store.path())
+                        .and_then(|m| m.modified())
+                        .ok();
+                    st.ledger_confirm_clear = false;
+                }
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
@@ -1903,6 +2469,7 @@ pub fn run_main_window(initial_tab: i32) {
     let timer = Timer::default();
     {
         let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
@@ -1915,20 +2482,18 @@ pub fn run_main_window(initial_tab: i32) {
                 return;
             }
             if let Some(w) = weak.upgrade() {
-                {
-                    let mut st = st_rc.borrow_mut();
-                    st.tick = st.tick.wrapping_add(1);
-                    if st.tick % 3 == 0 {
-                        st.reload_if_config_changed();
-                    }
-                    if st.tick % 5 == 0 {
-                        st.poll_log();
-                        st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
-                        st.active_proc = find_star_citizen_process();
-                        st.reload_economy_if_changed(false);
-                    }
+                let mut st = st_rc.borrow_mut();
+                st.tick = st.tick.wrapping_add(1);
+                if st.tick % 3 == 0 {
+                    st.reload_if_config_changed();
                 }
-                sync_main_window(&w, &st_rc.borrow(), &icons_rc);
+                if st.tick % 5 == 0 {
+                    st.poll_log();
+                    st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
+                    st.active_proc = find_star_citizen_process();
+                    st.reload_economy_if_changed(false);
+                }
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
     }
