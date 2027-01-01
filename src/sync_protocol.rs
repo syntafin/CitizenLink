@@ -1,5 +1,7 @@
 use crate::config::CitizenLinkSyncConfig;
-use crate::lookup::{LookupDossierDto, LookupHistoryEntryDto, OverlayKosAlert, WatchlistEntry};
+use crate::lookup::{
+    LookupDossierDto, LookupHistoryEntryDto, LookupSuggestionDto, OverlayKosAlert, WatchlistEntry,
+};
 use crate::state::{GameMode, PresenceState};
 use crate::telemetry::{
     ActorVitalState, CrewRole, LocomotionState, MasterMode, OperatorMode, QuantumState,
@@ -434,6 +436,16 @@ pub struct SyncUiState {
     #[serde(default)]
     pub lookup_history: Vec<LookupHistoryEntryDto>,
     #[serde(default)]
+    pub lookup_suggest_query: String,
+    #[serde(default)]
+    pub lookup_suggest_loading: bool,
+    #[serde(default)]
+    pub lookup_suggest_degraded: bool,
+    #[serde(default)]
+    pub lookup_suggest_error: Option<String>,
+    #[serde(default)]
+    pub lookup_suggestions: Vec<LookupSuggestionDto>,
+    #[serde(default)]
     pub kos_watchlist_count: u32,
     #[serde(default)]
     pub kos_watchlist: Vec<WatchlistEntry>,
@@ -488,6 +500,10 @@ pub enum IpcCommand {
         #[serde(default)]
         source: String,
     },
+    SuggestCitizens {
+        query: String,
+    },
+    ClearCitizenSuggestions,
     SaveCitizenRating {
         citizen_ulid: String,
         score: i32,

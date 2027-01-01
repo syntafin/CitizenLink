@@ -85,6 +85,17 @@ export struct LookupHistoryRow {
     is-kos: bool,
 }
 
+export struct LookupSuggestionRow {
+    handle: string,
+    moniker: string,
+    secondary-text: string,
+    meta-text: string,
+    source-label: string,
+    initials: string,
+    is-local: bool,
+    is-kos: bool,
+}
+
 export struct LookupNoteRow {
     ulid: string,
     author: string,
@@ -268,6 +279,11 @@ export component MainWindow inherits Window {
     in property <int> lookup-watchlist-count: 0;
     in-out property <bool> lookup-show-history: false;
     in-out property <bool> lookup-show-watchlist: false;
+    in-out property <bool> lookup-suggestions-open: false;
+    in property <bool> lookup-suggest-loading: false;
+    in property <bool> lookup-suggest-degraded: false;
+    in property <string> lookup-suggest-error: "";
+    in property <[LookupSuggestionRow]> lookup-suggestion-rows;
     in property <[LookupHistoryRow]> lookup-history-rows;
     in property <[LookupWatchlistRow]> lookup-watchlist-rows;
     in property <[LookupNoteRow]> lookup-note-rows;
@@ -275,6 +291,9 @@ export component MainWindow inherits Window {
     in property <[LookupShareOrgOption]> lookup-share-orgs;
 
     callback lookup-search(string, bool);
+    callback lookup-query-edited(string);
+    callback lookup-select-suggestion(string);
+    callback lookup-close-suggestions();
     callback lookup-open-profile(string);
     callback lookup-rate(int);
     callback lookup-delete-rating();
@@ -2550,14 +2569,30 @@ export component MainWindow inherits Window {
                                 height: 34px;
                                 placeholder-text: "RSI-Handle, Alias oder #UEE-ID...";
                                 text <=> root.lookup-query;
-                                accepted(val) => { root.lookup-search(val, false); }
+                                edited(val) => { root.lookup-query-edited(val); }
+                                accepted(val) => {
+                                    root.lookup-suggestions-open = false;
+                                    root.lookup-search(val, false);
+                                }
+                            }
+                            if root.lookup-query != "" : Button {
+                                text: "×";
+                                height: 34px;
+                                width: 34px;
+                                clicked => {
+                                    root.lookup-query = "";
+                                    root.lookup-close-suggestions();
+                                }
                             }
                             Button {
                                 text: root.lookup-loading ? "Lade..." : "Abrufen";
                                 primary: true;
                                 height: 34px;
                                 enabled: !root.lookup-loading;
-                                clicked => { root.lookup-search(root.lookup-query, false); }
+                                clicked => {
+                                    root.lookup-suggestions-open = false;
+                                    root.lookup-search(root.lookup-query, false);
+                                }
                             }
                             Button {
                                 text: "Verlauf (" + root.lookup-history-count + ")";
@@ -2565,6 +2600,7 @@ export component MainWindow inherits Window {
                                 clicked => {
                                     root.lookup-show-history = !root.lookup-show-history;
                                     root.lookup-show-watchlist = false;
+                                    root.lookup-suggestions-open = false;
                                 }
                             }
                             Button {
@@ -2573,6 +2609,7 @@ export component MainWindow inherits Window {
                                 clicked => {
                                     root.lookup-show-watchlist = !root.lookup-show-watchlist;
                                     root.lookup-show-history = false;
+                                    root.lookup-suggestions-open = false;
                                     root.lookup-refresh-watchlist();
                                 }
                             }
@@ -2583,6 +2620,164 @@ export component MainWindow inherits Window {
                             font-size: 12px;
                             color: Theme.status-err;
                             wrap: word-wrap;
+                        }
+                    }
+
+                    if root.lookup-suggestions-open : Card {
+                        VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 8px;
+                                Text {
+                                    text: root.lookup-suggest-loading
+                                        ? "Vorschläge (Suche...)"
+                                        : "Vorschläge (" + root.lookup-suggestion-rows.length + ")";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                Button {
+                                    text: "Schließen";
+                                    height: 26px;
+                                    clicked => { root.lookup-close-suggestions(); }
+                                }
+                            }
+
+                            if root.lookup-suggest-degraded : Text {
+                                text: "RSI-Live-Suche gerade nicht erreichbar. Es werden nur lokale Treffer angezeigt.";
+                                font-size: 11px;
+                                color: Theme.status-warn;
+                                wrap: word-wrap;
+                            }
+
+                            if root.lookup-suggest-error != "" : Text {
+                                text: root.lookup-suggest-error;
+                                font-size: 12px;
+                                color: Theme.status-err;
+                                wrap: word-wrap;
+                            }
+
+                            if !root.lookup-suggest-loading && root.lookup-suggestion-rows.length == 0 && root.lookup-suggest-error == "" : MutedText {
+                                text: "Keine Vorschläge gefunden. Mit Enter oder Abrufen direkt suchen.";
+                            }
+
+                            if root.lookup-suggestion-rows.length > 0 : ScrollView {
+                                height: Math.min(320px, root.lookup-suggestion-rows.length * 56px + 8px);
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    for row in root.lookup-suggestion-rows : Rectangle {
+                                        min-height: 48px;
+                                        border-radius: 6px;
+                                        background: suggest-touch.has-hover ? #253042 : #141a24;
+                                        border-width: 1px;
+                                        border-color: row.is-kos ? Theme.status-err : (suggest-touch.has-hover ? Theme.accent : #2a3342);
+
+                                        suggest-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.lookup-select-suggestion(row.handle); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+                                            spacing: 10px;
+
+                                            Rectangle {
+                                                width: 32px;
+                                                height: 32px;
+                                                border-radius: 6px;
+                                                background: #1f2735;
+                                                border-width: 1px;
+                                                border-color: #313c4f;
+                                                y: (parent.height - self.height) / 2;
+                                                Text {
+                                                    text: row.initials;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    color: Theme.text-primary;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                alignment: center;
+                                                Text {
+                                                    text: row.moniker;
+                                                    font-size: 13px;
+                                                    font-weight: 700;
+                                                    color: Theme.text-primary;
+                                                    wrap: word-wrap;
+                                                }
+                                                Text {
+                                                    text: row.secondary-text;
+                                                    font-size: 11px;
+                                                    color: Theme.text-secondary;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: end;
+
+                                                if row.is-kos : Rectangle {
+                                                    height: 22px;
+                                                    border-radius: 4px;
+                                                    background: #361317;
+                                                    border-width: 1px;
+                                                    border-color: Theme.status-err;
+                                                    y: (parent.height - self.height) / 2;
+                                                    HorizontalLayout {
+                                                        padding-left: 6px;
+                                                        padding-right: 6px;
+                                                        Text {
+                                                            text: "KoS";
+                                                            font-size: 10px;
+                                                            font-weight: 700;
+                                                            color: #ff8a8a;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+
+                                                if row.meta-text != "" : Text {
+                                                    text: row.meta-text;
+                                                    font-size: 11px;
+                                                    color: Theme.text-secondary;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                Rectangle {
+                                                    height: 22px;
+                                                    border-radius: 4px;
+                                                    background: row.is-local ? #152b3b : #1f2735;
+                                                    border-width: 1px;
+                                                    border-color: row.is-local ? Theme.accent : #3a4559;
+                                                    y: (parent.height - self.height) / 2;
+                                                    HorizontalLayout {
+                                                        padding-left: 6px;
+                                                        padding-right: 6px;
+                                                        Text {
+                                                            text: row.source-label;
+                                                            font-size: 10px;
+                                                            font-weight: 600;
+                                                            color: row.is-local ? Theme.accent : Theme.text-secondary;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 

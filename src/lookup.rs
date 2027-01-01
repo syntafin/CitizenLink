@@ -387,6 +387,45 @@ pub struct LookupHistoryResponseDto {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LookupSuggestionDto {
+    #[serde(default)]
+    pub source: String,
+    pub handle: String,
+    #[serde(default)]
+    pub moniker: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub uee_record_id: Option<u64>,
+    #[serde(default)]
+    pub matched_alias: Option<String>,
+    #[serde(default)]
+    pub org_sid: Option<String>,
+    #[serde(default)]
+    pub standing_average: Option<f32>,
+    #[serde(default)]
+    pub standing_label: Option<String>,
+    #[serde(default)]
+    pub note_count: u32,
+    #[serde(default)]
+    pub is_kos: bool,
+    #[serde(default)]
+    pub kos_severity: Option<String>,
+    #[serde(default)]
+    pub lookup_count: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LookupSuggestionsResponseDto {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub items: Vec<LookupSuggestionDto>,
+    #[serde(default)]
+    pub rsi_degraded: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OverlayKosAlert {
     pub handle: String,
     #[serde(default)]
@@ -567,6 +606,34 @@ pub fn fetch_history(base: &str, token: &str) -> Result<LookupHistoryResponseDto
         .map_err(|e| format!("Verlauf JSON ungültig: {e}"))
 }
 
+pub fn fetch_suggestions(
+    base: &str,
+    token: &str,
+    query: &str,
+) -> Result<LookupSuggestionsResponseDto, String> {
+    let q_enc = urlencode_component(query.trim());
+    let url = format!("{base}/api/v1/client/lookup/suggest?q={q_enc}");
+    match ureq::get(&url)
+        .set("Authorization", &auth_header(token))
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(6))
+        .call()
+    {
+        Ok(resp) => resp
+            .into_json()
+            .map_err(|e| format!("Vorschläge JSON ungültig: {e}")),
+        Err(ureq::Error::Status(_, resp)) => {
+            let msg = resp
+                .into_json::<Value>()
+                .ok()
+                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+                .unwrap_or_else(|| "Vorschläge konnten nicht geladen werden.".to_string());
+            Err(msg)
+        }
+        Err(e) => Err(format!("Verbindungsfehler: {e}")),
+    }
+}
+
 pub fn upsert_rating(
     base: &str,
     token: &str,
@@ -698,5 +765,50 @@ mod tests {
         assert_eq!(cache.match_handle("innocent").len(), 0);
         assert_eq!(cache.match_org_sid("evilorg").len(), 1);
         assert_eq!(cache.match_org_sid("other").len(), 0);
+    }
+
+    #[test]
+    fn deserializes_lookup_suggestions_response_with_local_and_rsi_entries() {
+        let json = r#"{
+            "query": "Exorcis",
+            "rsi_degraded": false,
+            "items": [
+                {
+                    "source": "local",
+                    "handle": "ExorcistAlpha",
+                    "moniker": "Arkus",
+                    "avatar_url": "https://robertsspaceindustries.com/media/a.png",
+                    "uee_record_id": 123456,
+                    "matched_alias": null,
+                    "org_sid": "VNG",
+                    "standing_average": 1.5,
+                    "standing_label": "Freundlich",
+                    "note_count": 2,
+                    "is_kos": true,
+                    "kos_severity": "high",
+                    "lookup_count": 3
+                },
+                {
+                    "source": "rsi",
+                    "handle": "Exorcisers",
+                    "moniker": "Exorcisers"
+                }
+            ]
+        }"#;
+
+        let parsed: LookupSuggestionsResponseDto = serde_json::from_str(json).expect("valid JSON");
+        assert_eq!(parsed.query, "Exorcis");
+        assert!(!parsed.rsi_degraded);
+        assert_eq!(parsed.items.len(), 2);
+        assert_eq!(parsed.items[0].source, "local");
+        assert_eq!(parsed.items[0].uee_record_id, Some(123456));
+        assert_eq!(parsed.items[0].org_sid.as_deref(), Some("VNG"));
+        assert_eq!(parsed.items[0].standing_average, Some(1.5));
+        assert_eq!(parsed.items[0].note_count, 2);
+        assert!(parsed.items[0].is_kos);
+        assert_eq!(parsed.items[1].source, "rsi");
+        assert_eq!(parsed.items[1].handle, "Exorcisers");
+        assert_eq!(parsed.items[1].uee_record_id, None);
+        assert!(!parsed.items[1].is_kos);
     }
 }

@@ -2647,9 +2647,23 @@ pub fn run_main_window(initial_tab: i32) {
 
     // Lookup tab (tab 4) callbacks
     let selected_share_orgs: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
+    let suggest_timer = Rc::new(Timer::default());
+    let suggest_pending = Rc::new(std::cell::Cell::new(false));
     {
         let ipc_c = ipc_client.clone();
+        let st_timer = Rc::clone(&suggest_timer);
+        let pending = Rc::clone(&suggest_pending);
+        let weak = win.as_weak();
         win.on_lookup_search(move |query, force_refresh| {
+            st_timer.stop();
+            pending.set(false);
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_suggestions_open(false);
+                w.set_lookup_suggest_loading(false);
+                w.set_lookup_suggest_degraded(false);
+                w.set_lookup_suggest_error("".into());
+                w.set_lookup_suggestion_rows(ModelRc::new(VecModel::from(Vec::new())));
+            }
             let q = query.trim().to_string();
             if !q.is_empty() {
                 ipc_c.send(crate::sync_protocol::IpcCommand::LookupCitizen {
@@ -2658,6 +2672,92 @@ pub fn run_main_window(initial_tab: i32) {
                     source: "desktop".to_string(),
                 });
             }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let st_timer = Rc::clone(&suggest_timer);
+        let pending = Rc::clone(&suggest_pending);
+        let weak = win.as_weak();
+        win.on_lookup_query_edited(move |raw| {
+            let trimmed = raw.trim().to_string();
+            st_timer.stop();
+            if trimmed.chars().count() < 2 {
+                pending.set(false);
+                if let Some(w) = weak.upgrade() {
+                    w.set_lookup_suggestions_open(false);
+                    w.set_lookup_suggest_loading(false);
+                    w.set_lookup_suggest_degraded(false);
+                    w.set_lookup_suggest_error("".into());
+                    w.set_lookup_suggestion_rows(ModelRc::new(VecModel::from(Vec::new())));
+                }
+                ipc_c.send(crate::sync_protocol::IpcCommand::ClearCitizenSuggestions);
+                return;
+            }
+            pending.set(true);
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_suggestions_open(true);
+                w.set_lookup_show_history(false);
+                w.set_lookup_show_watchlist(false);
+                w.set_lookup_suggest_loading(true);
+                w.set_lookup_suggest_error("".into());
+            }
+            let ipc_inner = ipc_c.clone();
+            let pending_inner = Rc::clone(&pending);
+            st_timer.start(SlintTimerMode::SingleShot, Duration::from_millis(220), move || {
+                pending_inner.set(false);
+                ipc_inner.send(crate::sync_protocol::IpcCommand::SuggestCitizens {
+                    query: trimmed.clone(),
+                });
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let st_timer = Rc::clone(&suggest_timer);
+        let pending = Rc::clone(&suggest_pending);
+        let weak = win.as_weak();
+        win.on_lookup_select_suggestion(move |handle| {
+            st_timer.stop();
+            pending.set(false);
+            let h = handle.trim().to_string();
+            if h.is_empty() {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_query(h.as_str().into());
+                w.set_lookup_suggestions_open(false);
+                w.set_lookup_show_history(false);
+                w.set_lookup_show_watchlist(false);
+                w.set_lookup_suggest_loading(false);
+                w.set_lookup_suggest_degraded(false);
+                w.set_lookup_suggest_error("".into());
+                w.set_lookup_suggestion_rows(ModelRc::new(VecModel::from(Vec::new())));
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::ClearCitizenSuggestions);
+            ipc_c.send(crate::sync_protocol::IpcCommand::LookupCitizen {
+                query: h,
+                force_refresh: false,
+                source: "desktop".to_string(),
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let st_timer = Rc::clone(&suggest_timer);
+        let pending = Rc::clone(&suggest_pending);
+        let weak = win.as_weak();
+        win.on_lookup_close_suggestions(move || {
+            st_timer.stop();
+            pending.set(false);
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_suggestions_open(false);
+                w.set_lookup_suggest_loading(false);
+                w.set_lookup_suggest_degraded(false);
+                w.set_lookup_suggest_error("".into());
+                w.set_lookup_suggestion_rows(ModelRc::new(VecModel::from(Vec::new())));
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::ClearCitizenSuggestions);
         });
     }
     {
@@ -2779,6 +2879,7 @@ pub fn run_main_window(initial_tab: i32) {
         let ipc_c = ipc_client.clone();
         let weak = win.as_weak();
         let share_orgs = Rc::clone(&selected_share_orgs);
+        let suggest_pending_toggle = Rc::clone(&suggest_pending);
         win.on_lookup_toggle_share_org(move |ulid| {
             let key = ulid.to_string();
             {
@@ -2789,7 +2890,12 @@ pub fn run_main_window(initial_tab: i32) {
             }
             if let Some(w) = weak.upgrade() {
                 let st = ipc_c.latest();
-                apply_lookup_state_to_main_window(&w, &st, &share_orgs.borrow());
+                apply_lookup_state_to_main_window(
+                    &w,
+                    &st,
+                    &share_orgs.borrow(),
+                    suggest_pending_toggle.get(),
+                );
             }
         });
     }
@@ -2803,6 +2909,7 @@ pub fn run_main_window(initial_tab: i32) {
         let weak = win.as_weak();
         let ipc_c = ipc_client.clone();
         let share_orgs_timer = Rc::clone(&selected_share_orgs);
+        let suggest_pending_timer = Rc::clone(&suggest_pending);
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(150), move || {
             if take_main_window_close_request()
                 || is_shutdown_all_requested_since(process_started_ms)
@@ -2846,13 +2953,19 @@ pub fn run_main_window(initial_tab: i32) {
                 if sync_st.revision != last_sync_rev {
                     last_sync_rev = sync_st.revision;
                     apply_sync_state_to_main_window(&w, &sync_st);
-                    apply_lookup_state_to_main_window(&w, &sync_st, &share_orgs_timer.borrow());
+                    apply_lookup_state_to_main_window(
+                        &w,
+                        &sync_st,
+                        &share_orgs_timer.borrow(),
+                        suggest_pending_timer.get(),
+                    );
                 }
             }
         });
     }
 
     let _ = win.run();
+    drop(suggest_timer);
     drop(timer);
 }
 
@@ -3055,15 +3168,84 @@ fn apply_lookup_state_to_main_window(
     win: &MainWindow,
     st: &crate::sync_protocol::SyncUiState,
     selected_share_orgs: &HashSet<String>,
+    suggest_pending: bool,
 ) {
     use crate::settings_ui::{
-        LookupHistoryRow, LookupNoteRow, LookupOrgRow, LookupShareOrgOption, LookupWatchlistRow,
+        LookupHistoryRow, LookupNoteRow, LookupOrgRow, LookupShareOrgOption, LookupSuggestionRow,
+        LookupWatchlistRow,
     };
 
     win.set_lookup_loading(st.lookup_loading);
     win.set_lookup_error(st.lookup_error.clone().unwrap_or_default().into());
     win.set_lookup_history_count(st.lookup_history_count as i32);
     win.set_lookup_watchlist_count(st.kos_watchlist_count as i32);
+
+    win.set_lookup_suggest_loading(st.lookup_suggest_loading || suggest_pending);
+    win.set_lookup_suggest_degraded(st.lookup_suggest_degraded);
+    win.set_lookup_suggest_error(st.lookup_suggest_error.clone().unwrap_or_default().into());
+
+    let suggestion_rows: Vec<LookupSuggestionRow> = st
+        .lookup_suggestions
+        .iter()
+        .map(|s| {
+            let is_local = s.source == "local";
+            let display_moniker = if s.moniker.trim().is_empty() {
+                s.handle.as_str()
+            } else {
+                s.moniker.as_str()
+            };
+            let initials: String = display_moniker
+                .chars()
+                .take(2)
+                .collect::<String>()
+                .to_uppercase();
+
+            let mut secondary_parts = vec![s.handle.clone()];
+            if let Some(id) = s.uee_record_id {
+                secondary_parts.push(format!("#{id}"));
+            }
+            if let Some(ref sid) = s.org_sid {
+                if !sid.trim().is_empty() {
+                    secondary_parts.push(format!("[{sid}]"));
+                }
+            }
+            if let Some(ref alias) = s.matched_alias {
+                if !alias.trim().is_empty() {
+                    secondary_parts.push(format!("Alias: {alias}"));
+                }
+            }
+
+            let mut meta_parts = Vec::new();
+            if let Some(avg) = s.standing_average {
+                if avg > 0.0 {
+                    meta_parts.push(format!("+{avg:.1}"));
+                } else {
+                    meta_parts.push(format!("{avg:.1}"));
+                }
+            }
+            if s.note_count == 1 {
+                meta_parts.push("1 Notiz".to_string());
+            } else if s.note_count > 1 {
+                meta_parts.push(format!("{} Notizen", s.note_count));
+            }
+
+            LookupSuggestionRow {
+                handle: s.handle.as_str().into(),
+                moniker: display_moniker.into(),
+                secondary_text: secondary_parts.join(" · ").into(),
+                meta_text: meta_parts.join(" · ").into(),
+                source_label: if is_local { "Lokal" } else { "RSI" }.into(),
+                initials: if initials.is_empty() {
+                    "CL".into()
+                } else {
+                    initials.into()
+                },
+                is_local,
+                is_kos: s.is_kos,
+            }
+        })
+        .collect();
+    win.set_lookup_suggestion_rows(ModelRc::new(VecModel::from(suggestion_rows)));
 
     let history_rows: Vec<LookupHistoryRow> = st
         .lookup_history

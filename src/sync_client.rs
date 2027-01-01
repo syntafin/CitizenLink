@@ -752,6 +752,7 @@ async fn run_sync_loop(
 
         let (meta_tx, mut meta_rx) = mpsc::unbounded_channel::<MetadataRefreshResult>();
         let (lookup_tx, mut lookup_rx) = mpsc::unbounded_channel::<LookupTaskEvent>();
+        let mut suggest_request_id: u64 = 0;
         let mut last_tel_sent = Instant::now() - Duration::from_secs(5);
         let mut last_tel_sig = String::new();
         let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
@@ -1291,9 +1292,14 @@ async fn run_sync_loop(
                                 force_refresh,
                                 source,
                             } => {
+                                suggest_request_id = suggest_request_id.wrapping_add(1);
                                 if let Ok(mut g) = shared_state.lock() {
                                     g.lookup_loading = true;
                                     g.lookup_error = None;
+                                    g.lookup_suggest_loading = false;
+                                    g.lookup_suggest_degraded = false;
+                                    g.lookup_suggest_error = None;
+                                    g.lookup_suggestions.clear();
                                 }
                                 publish(&shared_state, &state_tx);
                                 let base = webapp_base.clone();
@@ -1311,6 +1317,50 @@ async fn run_sync_loop(
                                         source: src,
                                     });
                                 });
+                            }
+                            IpcCommand::SuggestCitizens { query } => {
+                                let trimmed = query.trim().to_string();
+                                suggest_request_id = suggest_request_id.wrapping_add(1);
+                                if trimmed.chars().count() < 2 {
+                                    if let Ok(mut g) = shared_state.lock() {
+                                        g.lookup_suggest_query.clear();
+                                        g.lookup_suggest_loading = false;
+                                        g.lookup_suggest_degraded = false;
+                                        g.lookup_suggest_error = None;
+                                        g.lookup_suggestions.clear();
+                                    }
+                                    publish(&shared_state, &state_tx);
+                                } else {
+                                    let req_id = suggest_request_id;
+                                    if let Ok(mut g) = shared_state.lock() {
+                                        g.lookup_suggest_query = trimmed.clone();
+                                        g.lookup_suggest_loading = true;
+                                        g.lookup_suggest_error = None;
+                                    }
+                                    publish(&shared_state, &state_tx);
+                                    let base = webapp_base.clone();
+                                    let tok = token_str.clone();
+                                    let tx = lookup_tx.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        let res = lookup::fetch_suggestions(&base, &tok, &trimmed);
+                                        let _ = tx.send(LookupTaskEvent::Suggestions {
+                                            request_id: req_id,
+                                            query: trimmed,
+                                            result: res,
+                                        });
+                                    });
+                                }
+                            }
+                            IpcCommand::ClearCitizenSuggestions => {
+                                suggest_request_id = suggest_request_id.wrapping_add(1);
+                                if let Ok(mut g) = shared_state.lock() {
+                                    g.lookup_suggest_query.clear();
+                                    g.lookup_suggest_loading = false;
+                                    g.lookup_suggest_degraded = false;
+                                    g.lookup_suggest_error = None;
+                                    g.lookup_suggestions.clear();
+                                }
+                                publish(&shared_state, &state_tx);
                             }
                             IpcCommand::SaveCitizenRating {
                                 citizen_ulid,
@@ -1458,6 +1508,37 @@ async fn run_sync_loop(
                             publish(&shared_state, &state_tx);
                         }
                         LookupTaskEvent::Watchlist(Err(_)) => {}
+                        LookupTaskEvent::Suggestions {
+                            request_id,
+                            query,
+                            result,
+                        } => {
+                            if request_id != suggest_request_id {
+                                continue;
+                            }
+                            if let Ok(mut g) = shared_state.lock() {
+                                g.lookup_suggest_loading = false;
+                                match result {
+                                    Ok(resp) => {
+                                        g.lookup_suggest_query = if resp.query.is_empty() {
+                                            query
+                                        } else {
+                                            resp.query
+                                        };
+                                        g.lookup_suggestions = resp.items;
+                                        g.lookup_suggest_degraded = resp.rsi_degraded;
+                                        g.lookup_suggest_error = None;
+                                    }
+                                    Err(err) => {
+                                        g.lookup_suggest_query = query;
+                                        g.lookup_suggest_degraded = false;
+                                        g.lookup_suggestions.clear();
+                                        g.lookup_suggest_error = Some(err);
+                                    }
+                                }
+                            }
+                            publish(&shared_state, &state_tx);
+                        }
                     }
                 }
                 Some(meta_res) = meta_rx.recv() => {
@@ -1581,6 +1662,11 @@ enum LookupTaskEvent {
     },
     History(Result<lookup::LookupHistoryResponseDto, String>),
     Watchlist(Result<lookup::KosWatchlistPayload, String>),
+    Suggestions {
+        request_id: u64,
+        query: String,
+        result: Result<lookup::LookupSuggestionsResponseDto, String>,
+    },
 }
 
 fn spawn_watchlist_refresh(
