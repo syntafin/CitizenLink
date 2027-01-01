@@ -9,13 +9,18 @@ mod downed_ui;
 mod economy;
 mod economy_chart;
 mod i18n;
+mod ipc;
 mod layout;
 mod log_watcher;
 mod main_ui;
+mod overlay_ui;
+mod overlay_win32;
 mod parser;
 mod secret_store;
 mod settings_ui;
 mod state;
+mod sync_client;
+mod sync_protocol;
 mod telemetry;
 mod telemetry_setup;
 mod updater;
@@ -91,6 +96,8 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
             .ok();
         let mut last_tel_state: Option<TelemetryConnectionState> = None;
         let mut downed_trigger = DownedTrigger::default();
+        let sync_handle = sync_client::start_sync_service();
+        let mut last_game_running_for_overlay = false;
 
         let mut last_process_check = Instant::now() - Duration::from_secs(10);
         let mut active_process: Option<StarCitizenProcess> = None;
@@ -131,7 +138,12 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 downed_trigger.reset();
                 discord.close();
                 discord = DiscordClient::new(config.discord_app_id.clone());
+                sync_handle.notify_config_reloaded();
                 let _ = proxy.send_event(AppEvent::ConfigReloaded);
+            }
+
+            if sync_handle.take_overlay_toggle_request() || config::take_overlay_toggle_request() {
+                let _ = proxy.send_event(AppEvent::ToggleOverlay);
             }
 
             let is_active = w_active.load(Ordering::SeqCst) && !config::is_presence_paused();
@@ -169,6 +181,12 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
             }
 
             let game_running = !config.require_running_process || active_process.is_some();
+            if game_running != last_game_running_for_overlay {
+                last_game_running_for_overlay = game_running;
+                if game_running && config.overlay.enabled && config.overlay.auto_show_in_game {
+                    let _ = proxy.send_event(AppEvent::EnsureOverlayOpen);
+                }
+            }
             if game_running {
                 let min_log_time = if config.require_running_process {
                     active_process.and_then(|p| p.start_time)
@@ -256,9 +274,11 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 {
                     let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
                     discord.update(&rendered);
+                    sync_handle.push_telemetry(&state, snap.as_ref(), game_running);
 
                     if let Some(ref s) = snap {
                         if let Some(ev) = downed_trigger.update(&state, s, &config.downed_alerts) {
+                            sync_handle.push_downed(ev.clone());
                             match ev {
                                 DownedTriggerEvent::BecameIncapacitated(ctx) => {
                                     alerts::clear_dismiss_signal();
@@ -284,12 +304,15 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                         }
                     }
                 }
+            } else {
+                sync_handle.push_telemetry(&state, None, false);
             }
 
             let sleep_ms = config.poll_interval_ms.max(250);
             thread::sleep(Duration::from_millis(sleep_ms));
         }
 
+        sync_handle.shutdown();
         discord.close();
     });
 
@@ -305,12 +328,14 @@ struct TrayApp {
     _tray: Option<TrayIcon>,
     status_item: MenuItem,
     show_hide_item: MenuItem,
+    overlay_item: MenuItem,
     settings_item: MenuItem,
     update_item: MenuItem,
     quit_item: MenuItem,
     worker: Option<WorkerState>,
     updating: Arc<AtomicBool>,
     main_window_open: Arc<AtomicBool>,
+    overlay_open: Arc<AtomicBool>,
     settings_open: Arc<AtomicBool>,
     downed_alert_open: Arc<AtomicBool>,
     open_app_on_start: bool,
@@ -322,6 +347,8 @@ struct TrayApp {
 enum AppEvent {
     Menu(MenuEvent),
     ToggleMainWindow,
+    ToggleOverlay,
+    EnsureOverlayOpen,
     MainWindowClosed,
     PresenceActiveChanged(bool),
     SettingsSaved,
@@ -350,6 +377,7 @@ impl TrayApp {
             None,
         );
         let show_hide_item = MenuItem::new(tr.tray_show, true, None);
+        let overlay_item = MenuItem::new("Overlay umschalten", true, None);
         let settings_item = MenuItem::new(tr.tray_settings, true, None);
         let update_item = MenuItem::new(tr.tray_check_updates, true, None);
         let quit_item = MenuItem::new(tr.tray_quit, true, None);
@@ -359,6 +387,7 @@ impl TrayApp {
             &status_item,
             &PredefinedMenuItem::separator(),
             &show_hide_item,
+            &overlay_item,
             &settings_item,
             &update_item,
             &PredefinedMenuItem::separator(),
@@ -379,12 +408,14 @@ impl TrayApp {
             _tray: Some(tray),
             status_item,
             show_hide_item,
+            overlay_item,
             settings_item,
             update_item,
             quit_item,
             worker: Some(worker),
             updating: Arc::new(AtomicBool::new(false)),
             main_window_open: Arc::new(AtomicBool::new(false)),
+            overlay_open: Arc::new(AtomicBool::new(false)),
             settings_open: Arc::new(AtomicBool::new(false)),
             downed_alert_open: Arc::new(AtomicBool::new(false)),
             open_app_on_start,
@@ -446,6 +477,30 @@ impl TrayApp {
         });
     }
 
+    fn toggle_overlay(&self) {
+        if self.overlay_open.load(Ordering::SeqCst) {
+            config::request_overlay_close();
+            return;
+        }
+        self.ensure_overlay_open();
+    }
+
+    fn ensure_overlay_open(&self) {
+        if self.overlay_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        config::take_overlay_close_request();
+        let overlay_open = Arc::clone(&self.overlay_open);
+        thread::spawn(move || {
+            if let Ok(exe) = env::current_exe() {
+                if let Ok(mut child) = Command::new(exe).arg("--overlay").spawn() {
+                    let _ = child.wait();
+                }
+            }
+            overlay_open.store(false, Ordering::SeqCst);
+        });
+    }
+
     fn spawn_settings_window(&self, arg: &'static str) {
         if self.settings_open.swap(true, Ordering::SeqCst) {
             return;
@@ -483,6 +538,14 @@ impl ApplicationHandler<AppEvent> for TrayApp {
             AppEvent::Menu(ev) => ev,
             AppEvent::ToggleMainWindow => {
                 self.toggle_main_window();
+                return;
+            }
+            AppEvent::ToggleOverlay => {
+                self.toggle_overlay();
+                return;
+            }
+            AppEvent::EnsureOverlayOpen => {
+                self.ensure_overlay_open();
                 return;
             }
             AppEvent::MainWindowClosed => {
@@ -556,6 +619,8 @@ impl ApplicationHandler<AppEvent> for TrayApp {
 
         if event.id == self.show_hide_item.id() {
             self.toggle_main_window();
+        } else if event.id == self.overlay_item.id() {
+            self.toggle_overlay();
         } else if event.id == self.settings_item.id() {
             self.spawn_settings_window("--settings");
         } else if event.id == self.update_item.id() {
@@ -671,6 +736,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--blueprints") {
         main_ui::run_main_window(1);
+        return;
+    }
+    if args.iter().any(|a| a == "--overlay") {
+        overlay_ui::run_overlay_window();
         return;
     }
     if args.iter().any(|a| a == "--ledger" || a == "--bilanz") {

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 const CRED_FILE_NAME: &str = "telemetry.cred";
 const ALERT_SECRETS_FILE_NAME: &str = "alert_secrets.cred";
 const BLUEPRINT_SECRETS_FILE_NAME: &str = "blueprint_secrets.cred";
+const CITIZENLINK_TOKEN_FILE_NAME: &str = "citizenlink_token.cred";
 // Kept unchanged for Windows DPAPI backwards compatibility with existing StarCitizenPresence credentials.
 #[cfg(target_os = "windows")]
 const DPAPI_ENTROPY: &[u8] = b"StarCitizenPresence.TelemetryPassphrase.v1";
@@ -178,6 +179,59 @@ pub fn save_blueprint_secrets(secrets: &HashMap<String, EndpointSecret>) -> Resu
     }
     fs::write(&path, protected)
         .map_err(|e| format!("Konnte verschlüsselte Blueprint-API-Secrets nicht speichern: {e}"))
+}
+
+pub fn citizenlink_token_file_path() -> PathBuf {
+    crate::config::appdata_dir()
+        .map(|dir| dir.join(CITIZENLINK_TOKEN_FILE_NAME))
+        .unwrap_or_else(|| PathBuf::from(CITIZENLINK_TOKEN_FILE_NAME))
+}
+
+#[allow(dead_code)]
+pub fn has_client_token() -> bool {
+    load_client_token().is_some_and(|t| !t.trim().is_empty())
+}
+
+pub fn load_client_token() -> Option<String> {
+    let path = citizenlink_token_file_path();
+    let encrypted = fs::read(&path).ok()?;
+    if encrypted.is_empty() {
+        return None;
+    }
+    let plain = unprotect_bytes(&encrypted).ok()?;
+    let text = String::from_utf8(plain).ok()?;
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+pub fn save_client_token(token: &str) -> Result<(), String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return clear_client_token();
+    }
+    let protected = protect_bytes(trimmed.as_bytes())?;
+    let path = citizenlink_token_file_path();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Konnte Ordner für Zugangsdaten nicht erstellen: {e}"))?;
+        }
+    }
+    fs::write(&path, protected)
+        .map_err(|e| format!("Konnte verschlüsseltes Client-Token nicht speichern: {e}"))
+}
+
+pub fn clear_client_token() -> Result<(), String> {
+    let path = citizenlink_token_file_path();
+    if path.exists() {
+        fs::remove_file(&path)
+            .map_err(|e| format!("Konnte gespeichertes Client-Token nicht entfernen: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

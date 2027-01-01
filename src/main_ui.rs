@@ -2491,12 +2491,130 @@ pub fn run_main_window(initial_tab: i32) {
         });
     }
 
+    let ipc_client = crate::ipc::IpcClient::start();
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_set_status(move |status| {
+            ipc_c.send(crate::sync_protocol::IpcCommand::SetStatus {
+                manual_status: status.to_string(),
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_select_group(move |ulid| {
+            let g = (!ulid.is_empty()).then(|| ulid.to_string());
+            ipc_c.send(crate::sync_protocol::IpcCommand::SetActiveGroup { group_ulid: g });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_join_org_group(move |ulid| {
+            ipc_c.send(crate::sync_protocol::IpcCommand::JoinOrgGroup {
+                group_ulid: ulid.to_string(),
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_join_ship(move |ulid| {
+            ipc_c.send(crate::sync_protocol::IpcCommand::AssignSelfToShip {
+                ship_ulid: Some(ulid.to_string()),
+                crew_role: "crew".to_string(),
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_toggle_contract(move |ulid, completed| {
+            ipc_c.send(crate::sync_protocol::IpcCommand::ToggleContractStatus {
+                contract_ulid: ulid.to_string(),
+                completed,
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_claim_sos(move |alert_id, claiming| {
+            ipc_c.send(crate::sync_protocol::IpcCommand::ClaimSos {
+                alert_id: alert_id.to_string(),
+                claiming,
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_start_ready_check(move || {
+            ipc_c.send(crate::sync_protocol::IpcCommand::StartReadyCheck {
+                label: "Bereit für Op?".to_string(),
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_sync_respond_ready_check(move |ready| {
+            if let Some(w) = weak.upgrade() {
+                let cid = w.get_sync_ready_check_id().to_string();
+                if !cid.is_empty() {
+                    ipc_c.send(crate::sync_protocol::IpcCommand::RespondReadyCheck {
+                        check_id: cid,
+                        ready,
+                    });
+                }
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_send_ping(move |kind| {
+            ipc_c.send(crate::sync_protocol::IpcCommand::SendQuickPing {
+                kind: kind.to_string(),
+                message: None,
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_sync_toggle_overlay(move || {
+            ipc_c.send(crate::sync_protocol::IpcCommand::ToggleOverlay);
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        win.on_sync_push_economy_payout(move || {
+            let st = st_rc.borrow();
+            let env_name = st.ledger_selected_env.clone();
+            let now_unix = Utc::now().timestamp();
+            let delta = st
+                .economy_store
+                .filter_sessions(&env_name, LedgerTimeframe::CurrentSession, now_unix)
+                .into_iter()
+                .last()
+                .map(|s| s.net_delta())
+                .unwrap_or(0);
+            ipc_c.send(crate::sync_protocol::IpcCommand::PushEconomyToPayout {
+                delta,
+                note: format!("Desktop-Bilanz ({env_name})"),
+            });
+            if let Some(w) = weak.upgrade() {
+                w.set_sync_feedback_text(
+                    format!("Session-Delta ({delta} aUEC) an Gruppen-Payout gesendet.").into(),
+                );
+            }
+        });
+    }
+
+    let mut last_sync_rev = u64::MAX;
     let timer = Timer::default();
     {
         let st_rc = Rc::clone(&state);
         let models_rc = Rc::clone(&models);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
+        let ipc_c = ipc_client.clone();
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
             if take_main_window_close_request()
                 || is_shutdown_all_requested_since(process_started_ms)
@@ -2519,10 +2637,167 @@ pub fn run_main_window(initial_tab: i32) {
                     st.reload_economy_if_changed(false);
                 }
                 sync_main_window(&w, &mut st, &models_rc, &icons_rc);
+
+                let sync_st = ipc_c.latest();
+                if sync_st.revision != last_sync_rev {
+                    last_sync_rev = sync_st.revision;
+                    apply_sync_state_to_main_window(&w, &sync_st);
+                }
             }
         });
     }
 
     let _ = win.run();
     drop(timer);
+}
+
+fn apply_sync_state_to_main_window(
+    win: &MainWindow,
+    st: &crate::sync_protocol::SyncUiState,
+) {
+    use crate::settings_ui::{
+        SocialContractItem, SocialFriendItem, SocialGroupItem, SocialShipItem, SocialSosItem,
+    };
+    use crate::sync_protocol::EffectiveStatus;
+
+    win.set_sync_connected(st.connected);
+    win.set_sync_status_text(st.status_message.as_str().into());
+    win.set_sync_manual_status(st.manual_status.as_str().into());
+    win.set_sync_has_active_group(st.active_group_ulid.is_some());
+    win.set_sync_active_group_name(
+        st.active_group_name
+            .clone()
+            .unwrap_or_else(|| "Privat / Aus".to_string())
+            .into(),
+    );
+    win.set_sync_pinned_note(st.board.pinned_note.clone().unwrap_or_default().into());
+
+    let mismatched = &st.shard_consensus.mismatched_user_ulids;
+    win.set_sync_has_shard_mismatch(!mismatched.is_empty());
+    if !mismatched.is_empty() {
+        let maj = st.shard_consensus.majority_shard.as_deref().unwrap_or("?");
+        win.set_sync_shard_warning(
+            format!(
+                "Shard-Abweichung! Mehrheit: {maj} · {} abweichend",
+                mismatched.len()
+            )
+            .into(),
+        );
+    }
+
+    if let Some(ref rc) = st.ready_check {
+        let ready = rc.responses.values().filter(|v| v.as_str() == "ready").count();
+        win.set_sync_has_ready_check(true);
+        win.set_sync_ready_check_id(rc.check_id.as_str().into());
+        win.set_sync_ready_check_label(rc.label.as_str().into());
+        win.set_sync_ready_check_progress(format!("{ready}/{}", rc.target_user_ulids.len()).into());
+    } else {
+        win.set_sync_has_ready_check(false);
+    }
+
+    let friends: Vec<SocialFriendItem> = st
+        .friends
+        .iter()
+        .map(|f| SocialFriendItem {
+            ulid: f.ulid.as_str().into(),
+            name: f.name.as_str().into(),
+            rsi_handle: f.rsi_handle.clone().unwrap_or_default().into(),
+            status_text: f.status.label_de().into(),
+            status_level: match f.status {
+                EffectiveStatus::InGame => 2,
+                EffectiveStatus::Online => 1,
+                EffectiveStatus::Away => 3,
+                EffectiveStatus::Dnd => 4,
+                EffectiveStatus::Offline => 0,
+            },
+        })
+        .collect();
+    win.set_sync_friends(ModelRc::new(VecModel::from(friends)));
+
+    let groups: Vec<SocialGroupItem> = st
+        .groups
+        .iter()
+        .map(|g| SocialGroupItem {
+            ulid: g.ulid.as_str().into(),
+            name: g.name.as_str().into(),
+            meta: g
+                .organization_tag
+                .clone()
+                .map(|t| format!("[{t}]"))
+                .unwrap_or_default()
+                .into(),
+            selected: st.active_group_ulid.as_deref() == Some(g.ulid.as_str()),
+            joinable: g.joinable,
+        })
+        .collect();
+    win.set_sync_groups(ModelRc::new(VecModel::from(groups)));
+
+    let ships: Vec<SocialShipItem> = st
+        .board
+        .ships
+        .iter()
+        .map(|s| {
+            let crew_txt = s
+                .assignments
+                .iter()
+                .map(|a| format!("{} ({})", a.user_name, a.crew_role_label))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            SocialShipItem {
+                ulid: s.ulid.as_str().into(),
+                name: s.name.as_str().into(),
+                meta: s.callsign.clone().unwrap_or_default().into(),
+                crew_summary: if crew_txt.is_empty() {
+                    "Keine Crew zugewiesen".into()
+                } else {
+                    crew_txt.into()
+                },
+                is_combat: false,
+                can_join: true,
+            }
+        })
+        .collect();
+    win.set_sync_ships(ModelRc::new(VecModel::from(ships)));
+
+    let mut contracts: Vec<SocialContractItem> = Vec::new();
+    for m in &st.live_members {
+        if let Some(c) = m.telemetry.as_ref().and_then(|t| t.contract.as_ref()) {
+            contracts.push(SocialContractItem {
+                ulid: "".into(),
+                title: c.title.as_str().into(),
+                meta: if c.total > 0 {
+                    format!("{} · {}/{}", m.name, c.completed, c.total).into()
+                } else {
+                    m.name.as_str().into()
+                },
+                is_auto: true,
+                completed: false,
+            });
+        }
+    }
+    for c in &st.board.contracts {
+        contracts.push(SocialContractItem {
+            ulid: c.ulid.as_str().into(),
+            title: c.title.as_str().into(),
+            meta: c.location.clone().unwrap_or_default().into(),
+            is_auto: false,
+            completed: c.status == "completed",
+        });
+    }
+    win.set_sync_contracts(ModelRc::new(VecModel::from(contracts)));
+
+    let my_ulid = st.user_ulid.as_deref().unwrap_or("");
+    let sos_items: Vec<SocialSosItem> = st
+        .active_sos
+        .iter()
+        .map(|s| SocialSosItem {
+            alert_id: s.alert_id.as_str().into(),
+            pilot: s.user_name.as_str().into(),
+            location: s.location.clone().unwrap_or_default().into(),
+            rescuers: s.claimed_by_user_ulids.join(", ").into(),
+            is_claimed_by_me: s.claimed_by_user_ulids.iter().any(|u| u == my_ulid),
+            can_claim: s.user_ulid != my_ulid,
+        })
+        .collect();
+    win.set_sync_sos(ModelRc::new(VecModel::from(sos_items)));
 }

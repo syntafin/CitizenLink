@@ -27,6 +27,48 @@ import {
 } from "common.slint";
 import { WidgetSlot } from "widgets.slint";
 
+export struct SocialFriendItem {
+    ulid: string,
+    name: string,
+    rsi-handle: string,
+    status-text: string,
+    status-level: int, // 0=offline, 1=online, 2=in_game, 3=away, 4=dnd
+}
+
+export struct SocialGroupItem {
+    ulid: string,
+    name: string,
+    meta: string,
+    selected: bool,
+    joinable: bool,
+}
+
+export struct SocialShipItem {
+    ulid: string,
+    name: string,
+    meta: string,
+    crew-summary: string,
+    is-combat: bool,
+    can-join: bool,
+}
+
+export struct SocialContractItem {
+    ulid: string,
+    title: string,
+    meta: string,
+    is-auto: bool,
+    completed: bool,
+}
+
+export struct SocialSosItem {
+    alert-id: string,
+    pilot: string,
+    location: string,
+    rescuers: string,
+    is-claimed-by-me: bool,
+    can-claim: bool,
+}
+
 export component MainWindow inherits Window {
     title: "CitizenLink";
     icon: @image-url("../images/app_icon.png");
@@ -113,6 +155,38 @@ export component MainWindow inherits Window {
     callback refresh-ledger();
     callback clear-ledger-env();
 
+    // Sync, Friends, Groups & Overlay (tab 3)
+    in property <bool> sync-connected: false;
+    in property <string> sync-status-text: "Nicht verbunden";
+    in property <string> sync-manual-status: "auto";
+    in property <string> sync-active-group-name: "Privat / Aus";
+    in property <bool> sync-has-active-group: false;
+    in property <string> sync-pinned-note: "";
+    in property <bool> sync-has-shard-mismatch: false;
+    in property <string> sync-shard-warning: "";
+    in property <bool> sync-has-ready-check: false;
+    in property <string> sync-ready-check-id: "";
+    in property <string> sync-ready-check-label: "";
+    in property <string> sync-ready-check-progress: "";
+    in property <[SocialFriendItem]> sync-friends;
+    in property <[SocialGroupItem]> sync-groups;
+    in property <[SocialShipItem]> sync-ships;
+    in property <[SocialContractItem]> sync-contracts;
+    in property <[SocialSosItem]> sync-sos;
+    in property <string> sync-feedback-text: "";
+
+    callback sync-set-status(string);
+    callback sync-select-group(string);
+    callback sync-join-org-group(string);
+    callback sync-join-ship(string);
+    callback sync-toggle-contract(string, bool);
+    callback sync-claim-sos(string, bool);
+    callback sync-start-ready-check();
+    callback sync-respond-ready-check(bool);
+    callback sync-send-ping(string);
+    callback sync-toggle-overlay();
+    callback sync-push-economy-payout();
+
     HorizontalLayout {
         // Left Sidebar
         Rectangle {
@@ -163,6 +237,12 @@ export component MainWindow inherits Window {
                     label: root.tr.nav-ledger;
                     active: root.active-tab == 2;
                     clicked => { root.active-tab = 2; }
+                }
+
+                NavItem {
+                    label: "Gruppe & Freunde";
+                    active: root.active-tab == 3;
+                    clicked => { root.active-tab = 3; }
                 }
 
                 Rectangle { vertical-stretch: 1; }
@@ -1269,6 +1349,11 @@ export component MainWindow inherits Window {
                                     height: 30px;
                                     clicked => { root.refresh-ledger(); }
                                 }
+                                if root.sync-has-active-group : Button {
+                                    text: "An Gruppen-Payout";
+                                    height: 30px;
+                                    clicked => { root.sync-push-economy-payout(); }
+                                }
                             }
                         }
 
@@ -2042,6 +2127,237 @@ export component MainWindow inherits Window {
                                     overflow: elide;
                                 }
                             }
+                        }
+                    }
+                }
+
+                // TAB 3: Gruppe & Freunde (Realtime Sync + Overlay Control)
+                if root.active-tab == 3 : VerticalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        width: 9px;
+                                        height: 9px;
+                                        border-radius: 5px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: root.sync-connected ? Theme.status-ok : Theme.text-muted;
+                                    }
+                                    SectionTitle { text: "CitizenLink Gruppe & Freunde"; }
+                                }
+                                MutedText { text: root.sync-status-text; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button {
+                                    text: "Overlay umschalten";
+                                    clicked => { root.sync-toggle-overlay(); }
+                                }
+                                Button {
+                                    text: "Sync-Einstellungen";
+                                    clicked => { root.open-settings(8); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: "Mein Status:";
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+                            ChoicePill { label: "Auto"; selected: root.sync-manual-status == "auto"; clicked => { root.sync-set-status("auto"); } }
+                            ChoicePill { label: "Away"; selected: root.sync-manual-status == "away"; clicked => { root.sync-set-status("away"); } }
+                            ChoicePill { label: "DND"; selected: root.sync-manual-status == "dnd"; clicked => { root.sync-set-status("dnd"); } }
+                            ChoicePill { label: "Unsichtbar"; selected: root.sync-manual-status == "invisible"; clicked => { root.sync-set-status("invisible"); } }
+                        }
+
+                        if root.sync-feedback-text != "" : Text {
+                            text: root.sync-feedback-text;
+                            font-size: 11px;
+                            color: Theme.accent;
+                        }
+                    }
+
+                    // Active Sync Group selector
+                    Card {
+                        SectionTitle { text: "Aktive Sync-Gruppe: " + root.sync-active-group-name; }
+                        MutedText { text: "Nur die ausgewählte Gruppe erhält deine Live-Telemetrie. Freunde sehen immer nur deinen Online-Status."; }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            ChoicePill {
+                                label: "Privat / Aus";
+                                selected: !root.sync-has-active-group;
+                                clicked => { root.sync-select-group(""); }
+                            }
+                            for grp in root.sync-groups : ChoicePill {
+                                label: grp.joinable ? ("+ " + grp.name) : grp.name;
+                                selected: grp.selected;
+                                clicked => {
+                                    if grp.joinable {
+                                        root.sync-join-org-group(grp.ulid);
+                                    } else {
+                                        root.sync-select-group(grp.ulid);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // SOS Alerts
+                    if root.sync-sos.length > 0 : Card {
+                        SectionTitle { text: "Aktive Downed-SOS Meldungen"; }
+                        for sos in root.sync-sos : Rectangle {
+                            border-radius: 6px;
+                            background: #3d1619;
+                            border-width: 1px;
+                            border-color: Theme.status-err;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 10px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text { text: "⚠ " + sos.pilot + " · " + sos.location; font-size: 12px; font-weight: 700; color: #ff8080; }
+                                    if sos.rescuers != "" : Text { text: "Rettung: " + sos.rescuers; font-size: 11px; color: Theme.status-ok; }
+                                }
+                                if sos.can-claim : Button {
+                                    text: sos.is-claimed-by-me ? "Abbrechen" : "Übernehme";
+                                    clicked => { root.sync-claim-sos(sos.alert-id, !sos.is-claimed-by-me); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Shard warning & Ready check
+                    if root.sync-has-shard-mismatch : Card {
+                        Text {
+                            text: "⚠ " + root.sync-shard-warning;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.status-warn;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.sync-has-active-group : Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                SectionTitle { text: "Gruppen-Koordination"; }
+                                if root.sync-pinned-note != "" : MutedText { text: "Notiz: " + root.sync-pinned-note; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button { text: "Ready-Check"; clicked => { root.sync-start-ready-check(); } }
+                                Button { text: "Regroup"; clicked => { root.sync-send-ping("regroup"); } }
+                                Button { text: "Fuel"; clicked => { root.sync-send-ping("need_fuel"); } }
+                                Button { text: "Med"; clicked => { root.sync-send-ping("need_med"); } }
+                            }
+                        }
+
+                        if root.sync-has-ready-check : HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+                            Text {
+                                text: root.sync-ready-check-label + " (" + root.sync-ready-check-progress + ")";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button { text: "Bereit"; primary: true; clicked => { root.sync-respond-ready-check(true); } }
+                                Button { text: "Nicht bereit"; clicked => { root.sync-respond-ready-check(false); } }
+                            }
+                        }
+
+                        if root.sync-ships.length > 0 : VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "Schiffe & Crew"; font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                            for s in root.sync-ships : Rectangle {
+                                border-radius: 6px;
+                                background: #1b1e23;
+                                border-width: 1px;
+                                border-color: s.is-combat ? Theme.status-err : Theme.border-subtle;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 10px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text { text: s.name + (s.meta != "" ? (" · " + s.meta) : ""); font-size: 12px; font-weight: 600; color: Theme.text-primary; }
+                                        Text { text: s.crew-summary; font-size: 11px; color: Theme.text-secondary; wrap: word-wrap; }
+                                    }
+                                    if s.can-join : Button {
+                                        text: "Zuweisen";
+                                        clicked => { root.sync-join-ship(s.ulid); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.sync-contracts.length > 0 : VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Offene Aufträge"; font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                            for c in root.sync-contracts : HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+                                Text {
+                                    text: (c.completed ? "✓ " : "• ") + c.title + (c.meta != "" ? (" (" + c.meta + ")") : "");
+                                    font-size: 12px;
+                                    color: c.completed ? Theme.text-muted : Theme.text-primary;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if !c.is-auto : Button {
+                                    text: c.completed ? "Öffnen" : "Erledigt";
+                                    clicked => { root.sync-toggle-contract(c.ulid, !c.completed); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Friends list
+                    Card {
+                        SectionTitle { text: "Freunde (" + root.sync-friends.length + ")"; }
+                        if root.sync-friends.length == 0 : MutedText { text: "Keine Freunde geladen. Kopple deinen CitizenLink-Account in den Sync-Einstellungen."; }
+                        for f in root.sync-friends : HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: f.status-level == 2 ? Theme.accent
+                                        : (f.status-level == 1 ? Theme.status-ok
+                                        : (f.status-level == 3 ? Theme.status-warn
+                                        : (f.status-level == 4 ? Theme.status-err : Theme.text-muted)));
+                                }
+                                Text { text: f.name; font-size: 12px; font-weight: 600; color: Theme.text-primary; }
+                                if f.rsi-handle != "" : Text { text: "RSI: " + f.rsi-handle; font-size: 11px; color: Theme.text-muted; }
+                            }
+                            Text { text: f.status-text; font-size: 11px; color: Theme.text-secondary; }
                         }
                     }
                 }

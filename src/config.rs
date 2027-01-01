@@ -196,6 +196,163 @@ pub struct Config {
     // Dashboard-Widgets
     #[serde(default)]
     pub widgets: WidgetsConfig,
+
+    // CitizenLink Echtzeit-Synchronisation (Client-Token wird DPAPI-verschlüsselt gespeichert)
+    #[serde(default)]
+    pub sync: CitizenLinkSyncConfig,
+
+    // EAC-sicheres 2-Modi In-Game-Overlay
+    #[serde(default)]
+    pub overlay: OverlayConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CitizenLinkSyncConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_webapp_url")]
+    pub webapp_url: String,
+    #[serde(default)]
+    pub ws_url: String,
+    #[serde(default)]
+    pub active_group_ulid: Option<String>,
+    #[serde(default = "default_manual_status")]
+    pub manual_status: String,
+    #[serde(default = "default_auto_away_minutes")]
+    pub auto_away_minutes: u32,
+    #[serde(default = "default_true")]
+    pub overlay_sound_alerts: bool,
+
+    // Granulare Privatsphäre-Toggles für aktive Sync-Gruppe
+    #[serde(default = "default_true")]
+    pub share_location: bool,
+    #[serde(default = "default_true")]
+    pub share_shard: bool,
+    #[serde(default = "default_true")]
+    pub share_ship: bool,
+    #[serde(default = "default_true")]
+    pub share_ship_vitals: bool,
+    #[serde(default = "default_true")]
+    pub share_quantum: bool,
+    #[serde(default = "default_true")]
+    pub share_contract: bool,
+    #[serde(default = "default_true")]
+    pub share_combat: bool,
+    #[serde(default = "default_true")]
+    pub share_downed_sos: bool,
+    #[serde(default)]
+    pub share_crimestat: bool,
+}
+
+fn default_webapp_url() -> String {
+    "http://localhost:8000".to_string()
+}
+
+fn default_manual_status() -> String {
+    "auto".to_string()
+}
+
+fn default_auto_away_minutes() -> u32 {
+    10
+}
+
+impl Default for CitizenLinkSyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            webapp_url: default_webapp_url(),
+            ws_url: String::new(),
+            active_group_ulid: None,
+            manual_status: default_manual_status(),
+            auto_away_minutes: default_auto_away_minutes(),
+            overlay_sound_alerts: true,
+            share_location: true,
+            share_shard: true,
+            share_ship: true,
+            share_ship_vitals: true,
+            share_quantum: true,
+            share_contract: true,
+            share_combat: true,
+            share_downed_sos: true,
+            share_crimestat: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct OverlayConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auto_show_in_game: bool,
+    #[serde(default = "default_overlay_pos")]
+    pub pos_x: i32,
+    #[serde(default = "default_overlay_pos")]
+    pub pos_y: i32,
+    #[serde(default = "default_overlay_width")]
+    pub width: u32,
+    #[serde(default = "default_overlay_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub compact_mode: bool,
+    #[serde(default = "default_hotkey_visible")]
+    pub hotkey_toggle_visible: String,
+    #[serde(default = "default_hotkey_interactive")]
+    pub hotkey_toggle_interactive: String,
+    #[serde(default = "default_true")]
+    pub show_ships: bool,
+    #[serde(default = "default_true")]
+    pub show_members: bool,
+    #[serde(default = "default_true")]
+    pub show_contracts: bool,
+    #[serde(default = "default_true")]
+    pub show_pings: bool,
+    #[serde(default = "default_true")]
+    pub show_sos: bool,
+    #[serde(default = "default_true")]
+    pub show_shard_warning: bool,
+}
+
+fn default_overlay_pos() -> i32 {
+    32
+}
+
+fn default_overlay_width() -> u32 {
+    340
+}
+
+fn default_overlay_opacity() -> f32 {
+    0.88
+}
+
+fn default_hotkey_visible() -> String {
+    "Alt+Shift+H".to_string()
+}
+
+fn default_hotkey_interactive() -> String {
+    "Alt+Shift+O".to_string()
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_show_in_game: false,
+            pos_x: default_overlay_pos(),
+            pos_y: default_overlay_pos(),
+            width: default_overlay_width(),
+            opacity: default_overlay_opacity(),
+            compact_mode: false,
+            hotkey_toggle_visible: default_hotkey_visible(),
+            hotkey_toggle_interactive: default_hotkey_interactive(),
+            show_ships: true,
+            show_members: true,
+            show_contracts: true,
+            show_pings: true,
+            show_sos: true,
+            show_shard_warning: true,
+        }
+    }
 }
 
 fn default_discord_app_id() -> String {
@@ -261,6 +418,8 @@ impl Default for Config {
             downed_alerts: DownedAlertConfig::default(),
             blueprints: BlueprintConfig::default(),
             widgets: WidgetsConfig::default(),
+            sync: CitizenLinkSyncConfig::default(),
+            overlay: OverlayConfig::default(),
         }
     }
 }
@@ -392,6 +551,22 @@ fn take_flag_file(name: &str) -> bool {
     } else {
         false
     }
+}
+
+pub fn request_overlay_close() {
+    write_flag_file("overlay_close.req");
+}
+
+pub fn take_overlay_close_request() -> bool {
+    take_flag_file("overlay_close.req")
+}
+
+pub fn request_overlay_toggle() {
+    write_flag_file("overlay_toggle.req");
+}
+
+pub fn take_overlay_toggle_request() -> bool {
+    take_flag_file("overlay_toggle.req")
 }
 
 pub fn clear_main_window_close_request() {
@@ -634,6 +809,8 @@ mod tests {
             downed_alerts: DownedAlertConfig::default(),
             blueprints: BlueprintConfig::default(),
             widgets: WidgetsConfig::default(),
+            sync: CitizenLinkSyncConfig::default(),
+            overlay: OverlayConfig::default(),
         };
         cfg.layout.mark_custom();
 

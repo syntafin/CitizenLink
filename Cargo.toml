@@ -9,6 +9,7 @@ description = "Star Citizen companion tray app for Discord Rich Presence, live t
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 ctrlc = "3.4"
 discord-rich-presence = "0.2"
+futures-util = "0.3"
 slint = "1.19"
 image = { version = "0.25", default-features = false, features = ["png"] }
 regex = "1.11"
@@ -17,9 +18,11 @@ sc-telemetry-proto = { git = "https://github.com/cig-oss/starcitizen-sdk", tag =
 self-replace = "1.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 toml = "0.8"
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
+ulid = "1"
 ureq = { version = "2.10", features = ["json"] }
 winit = "0.30"
 
@@ -40,6 +43,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 winreg = "0.52"
 

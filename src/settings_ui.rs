@@ -155,6 +155,10 @@ struct SettingsState {
     // Updates
     checking_update: Arc<Mutex<bool>>,
     update_status: Arc<Mutex<Option<(String, i32)>>>,
+
+    // CitizenLink Sync & Overlay (tab 8)
+    sync_token_originally_set: bool,
+    sync_test_result: Arc<Mutex<Option<(String, i32)>>>,
 }
 
 impl SettingsState {
@@ -232,6 +236,8 @@ impl SettingsState {
             log_state,
             checking_update: Arc::new(Mutex::new(false)),
             update_status: Arc::new(Mutex::new(None)),
+            sync_token_originally_set: secret_store::has_client_token(),
+            sync_test_result: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -2163,6 +2169,44 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         .into(),
     );
     win.set_bp_enabled(bp_cfg.enabled);
+    // Sync & Overlay Tab 8 initial populate only once when fields are empty
+    if win.get_sync_webapp_url().is_empty() && !st.config.sync.webapp_url.is_empty() {
+        win.set_sync_enabled(st.config.sync.enabled);
+        win.set_sync_webapp_url(st.config.sync.webapp_url.as_str().into());
+        win.set_sync_ws_url(st.config.sync.ws_url.as_str().into());
+        win.set_sync_auto_away_text(st.config.sync.auto_away_minutes.to_string().into());
+        win.set_sync_sound_alerts(st.config.sync.overlay_sound_alerts);
+        win.set_sync_share_location(st.config.sync.share_location);
+        win.set_sync_share_shard(st.config.sync.share_shard);
+        win.set_sync_share_ship(st.config.sync.share_ship);
+        win.set_sync_share_ship_vitals(st.config.sync.share_ship_vitals);
+        win.set_sync_share_quantum(st.config.sync.share_quantum);
+        win.set_sync_share_contract(st.config.sync.share_contract);
+        win.set_sync_share_combat(st.config.sync.share_combat);
+        win.set_sync_share_downed_sos(st.config.sync.share_downed_sos);
+        win.set_sync_share_crimestat(st.config.sync.share_crimestat);
+        win.set_overlay_enabled(st.config.overlay.enabled);
+        win.set_overlay_auto_show(st.config.overlay.auto_show_in_game);
+        win.set_overlay_opacity_text(
+            format!("{}", (st.config.overlay.opacity * 100.0).round() as i32).into(),
+        );
+        win.set_overlay_hotkey_visible(st.config.overlay.hotkey_toggle_visible.as_str().into());
+        win.set_overlay_hotkey_interactive(
+            st.config.overlay.hotkey_toggle_interactive.as_str().into(),
+        );
+        win.set_overlay_show_ships(st.config.overlay.show_ships);
+        win.set_overlay_show_contracts(st.config.overlay.show_contracts);
+        win.set_overlay_show_pings(st.config.overlay.show_pings);
+        win.set_overlay_show_sos(st.config.overlay.show_sos);
+        win.set_overlay_show_shard(st.config.overlay.show_shard_warning);
+    }
+    win.set_sync_token_saved_hint(st.sync_token_originally_set);
+    if let Ok(guard) = st.sync_test_result.lock() {
+        if let Some((ref msg, level)) = *guard {
+            win.set_sync_test_status(msg.as_str().into());
+            win.set_sync_test_level(level);
+        }
+    }
     win.set_bp_api_enabled(bp_cfg.api_enabled);
     win.set_bp_include_player(bp_cfg.include_player);
     win.set_bp_include_location(bp_cfg.include_location);
@@ -3170,11 +3214,102 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
     }
     {
         let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        win.on_sync_token_clear(move || {
+            let _ = secret_store::clear_client_token();
+            st_rc.borrow_mut().sync_token_originally_set = false;
+            if let Some(w) = weak.upgrade() {
+                w.set_sync_token_input("".into());
+                w.set_sync_token_saved_hint(false);
+                w.set_sync_test_status("Token entfernt.".into());
+                w.set_sync_test_level(0);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        win.on_sync_test_connection(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let url = w.get_sync_webapp_url().to_string();
+            let input_tok = w.get_sync_token_input().to_string();
+            let tok = if !input_tok.trim().is_empty() {
+                input_tok
+            } else {
+                secret_store::load_client_token().unwrap_or_default()
+            };
+            w.set_sync_test_status("Prüfe Verbindung...".into());
+            w.set_sync_test_level(0);
+            let slot = Arc::clone(&st_rc.borrow().sync_test_result);
+            std::thread::spawn(move || {
+                let res = crate::sync_client::test_client_connection(&url, &tok);
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(match res {
+                        Ok(msg) => (msg, 1),
+                        Err(err) => (err, 2),
+                    });
+                }
+            });
+        });
+    }
+    {
+        win.on_sync_toggle_overlay(move || {
+            crate::config::request_overlay_toggle();
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_save_clicked(move || {
             let mut st = st_rc.borrow_mut();
             if let Some(w) = weak.upgrade() {
+                // Capture Tab 8 Sync & Overlay fields before saving
+                st.config.sync.enabled = w.get_sync_enabled();
+                st.config.sync.webapp_url = w.get_sync_webapp_url().trim().to_string();
+                st.config.sync.ws_url = w.get_sync_ws_url().trim().to_string();
+                if let Ok(mins) = w.get_sync_auto_away_text().trim().parse::<u32>() {
+                    st.config.sync.auto_away_minutes = mins.min(240);
+                }
+                st.config.sync.overlay_sound_alerts = w.get_sync_sound_alerts();
+                st.config.sync.share_location = w.get_sync_share_location();
+                st.config.sync.share_shard = w.get_sync_share_shard();
+                st.config.sync.share_ship = w.get_sync_share_ship();
+                st.config.sync.share_ship_vitals = w.get_sync_share_ship_vitals();
+                st.config.sync.share_quantum = w.get_sync_share_quantum();
+                st.config.sync.share_contract = w.get_sync_share_contract();
+                st.config.sync.share_combat = w.get_sync_share_combat();
+                st.config.sync.share_downed_sos = w.get_sync_share_downed_sos();
+                st.config.sync.share_crimestat = w.get_sync_share_crimestat();
+
+                st.config.overlay.enabled = w.get_overlay_enabled();
+                st.config.overlay.auto_show_in_game = w.get_overlay_auto_show();
+                if let Ok(pct) = w.get_overlay_opacity_text().trim().parse::<f32>() {
+                    st.config.overlay.opacity = (pct / 100.0).clamp(0.35, 1.0);
+                }
+                let hk_vis = w.get_overlay_hotkey_visible().trim().to_string();
+                if !hk_vis.is_empty() {
+                    st.config.overlay.hotkey_toggle_visible = hk_vis;
+                }
+                let hk_int = w.get_overlay_hotkey_interactive().trim().to_string();
+                if !hk_int.is_empty() {
+                    st.config.overlay.hotkey_toggle_interactive = hk_int;
+                }
+                st.config.overlay.show_ships = w.get_overlay_show_ships();
+                st.config.overlay.show_contracts = w.get_overlay_show_contracts();
+                st.config.overlay.show_pings = w.get_overlay_show_pings();
+                st.config.overlay.show_sos = w.get_overlay_show_sos();
+                st.config.overlay.show_shard_warning = w.get_overlay_show_shard();
+
+                let raw_tok = w.get_sync_token_input().trim().to_string();
+                if !raw_tok.is_empty() {
+                    if secret_store::save_client_token(&raw_tok).is_ok() {
+                        st.sync_token_originally_set = true;
+                        w.set_sync_token_input("".into());
+                        w.set_sync_token_saved_hint(true);
+                    }
+                }
+
                 match st.save_all() {
                     Ok(()) => {
                         st.saved = true;
