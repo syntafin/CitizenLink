@@ -516,6 +516,18 @@ pub fn run_overlay_window() {
                                 .iter()
                                 .find(|m| &m.user_ulid == uid)
                                 .map(|m| m.name.clone())
+                                .or_else(|| {
+                                    state
+                                        .friends
+                                        .iter()
+                                        .find(|f| &f.ulid == uid)
+                                        .map(|f| f.name.clone())
+                                })
+                                .or_else(|| {
+                                    (state.user_ulid.as_deref() == Some(uid.as_str()))
+                                        .then(|| state.user_name.clone())
+                                        .flatten()
+                                })
                                 .unwrap_or_else(|| uid.clone())
                         })
                         .collect();

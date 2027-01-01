@@ -245,7 +245,7 @@ pub struct CitizenLinkSyncConfig {
 }
 
 fn default_webapp_url() -> String {
-    "http://localhost:8000".to_string()
+    "https://citizenlink.space".to_string()
 }
 
 fn default_manual_status() -> String {

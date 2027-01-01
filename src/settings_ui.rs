@@ -682,9 +682,9 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         .into(),
         nav_general: tr.settings_tab_general.into(),
         nav_sync: match lang {
-            Language::De => "Synchronisation (WIP)",
-            Language::Fr => "Synchronisation (WIP)",
-            Language::En => "Synchronization (WIP)",
+            Language::De => "Synchronisation",
+            Language::Fr => "Synchronisation",
+            Language::En => "Synchronization",
         }
         .into(),
         nav_about: match lang {
@@ -693,23 +693,226 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "About / Updates",
         }
         .into(),
-        sync_wip_title: match lang {
-            Language::De => "Synchronisation & Gruppenfunktionen",
-            Language::Fr => "Synchronisation & Fonctions de groupe",
-            Language::En => "Synchronization & Group Features",
+        sync_title: match lang {
+            Language::De => "CitizenLink Synchronisation",
+            Language::Fr => "Synchronisation CitizenLink",
+            Language::En => "CitizenLink Synchronization",
         }
         .into(),
-        sync_wip_badge: "WIP".into(),
-        sync_wip_desc: match lang {
-            Language::De => "Geplantes Feature (in Arbeit): Echtzeit-Austausch von Daten mit anderen CitizenLink-Nutzern und Gruppenfunktionen.",
-            Language::Fr => "Fonctionnalité prévue (en cours) : partage de données en temps réel avec d'autres utilisateurs CitizenLink et fonctions de groupe.",
-            Language::En => "Planned feature (work in progress): real-time data sharing with other CitizenLink users and group features.",
+        sync_desc: match lang {
+            Language::De => "Verbinde diesen Desktop-Client mit deinem CitizenLink-Konto, um Online-Status mit Freunden und Live-Telemetrie ausschließlich mit deiner aktiven Sync-Gruppe zu teilen.",
+            Language::Fr => "Connectez ce client à votre compte CitizenLink pour partager votre statut en ligne avec vos amis et votre télémétrie uniquement avec votre groupe actif.",
+            Language::En => "Connect this desktop client to your CitizenLink account to share online status with friends and live telemetry exclusively with your active sync group.",
         }
         .into(),
-        sync_wip_details: match lang {
-            Language::De => "Dieser Bereich dient aktuell als Platzhalter. Konkrete Optionen und Verbindungs-Einstellungen folgen in einer kommenden Version.",
-            Language::Fr => "Cette section est actuellement un espace réservé. Les options de configuration suivront dans une prochaine version.",
-            Language::En => "This section is currently a placeholder. Configuration options and group sync settings will follow in a future release.",
+        sync_enable_label: match lang {
+            Language::De => "Echtzeit-Synchronisation aktivieren",
+            Language::Fr => "Activer la synchronisation en temps réel",
+            Language::En => "Enable Real-time Synchronization",
+        }
+        .into(),
+        sync_enable_desc: match lang {
+            Language::De => "Hält eine sichere WebSocket-Verbindung zum CitizenLink-Server.",
+            Language::Fr => "Maintient une connexion WebSocket sécurisée vers le serveur CitizenLink.",
+            Language::En => "Maintains a secure WebSocket connection to the CitizenLink server.",
+        }
+        .into(),
+        sync_webapp_url_label: match lang {
+            Language::De => "WebApp-URL",
+            Language::Fr => "URL de la WebApp",
+            Language::En => "WebApp URL",
+        }
+        .into(),
+        sync_ws_url_label: match lang {
+            Language::De => "WebSocket-URL (optional, sonst automatisch aus WebApp-URL)",
+            Language::Fr => "URL WebSocket (optionnel, sinon déduite de la WebApp)",
+            Language::En => "WebSocket URL (optional, otherwise auto-detected from WebApp URL)",
+        }
+        .into(),
+        sync_token_label: match lang {
+            Language::De => "Client-Token (DPAPI-verschlüsselt gespeichert)",
+            Language::Fr => "Jeton client (stocké chiffré via DPAPI)",
+            Language::En => "Client Token (stored encrypted via DPAPI)",
+        }
+        .into(),
+        sync_token_saved_placeholder: match lang {
+            Language::De => "•••••••• (gespeichert)",
+            Language::Fr => "•••••••• (enregistré)",
+            Language::En => "•••••••• (saved)",
+        }
+        .into(),
+        sync_btn_test: match lang {
+            Language::De => "Testen",
+            Language::Fr => "Tester",
+            Language::En => "Test",
+        }
+        .into(),
+        sync_btn_clear: match lang {
+            Language::De => "Löschen",
+            Language::Fr => "Supprimer",
+            Language::En => "Clear",
+        }
+        .into(),
+        sync_auto_away_label: match lang {
+            Language::De => "Auto-Away nach (Minuten, 0 = aus)",
+            Language::Fr => "Absent auto après (minutes, 0 = désactivé)",
+            Language::En => "Auto-Away after (minutes, 0 = off)",
+        }
+        .into(),
+        sync_sound_label: match lang {
+            Language::De => "Sound-Hinweis bei Gruppen-SOS",
+            Language::Fr => "Alerte sonore pour les SOS de groupe",
+            Language::En => "Sound alert on group SOS",
+        }
+        .into(),
+        sync_sound_desc: match lang {
+            Language::De => "Bleibt im DND-Status automatisch stumm.",
+            Language::Fr => "Reste automatiquement silencieux en mode Ne pas déranger.",
+            Language::En => "Automatically muted while in DND status.",
+        }
+        .into(),
+        sync_privacy_title: match lang {
+            Language::De => "Privatsphäre für aktive Sync-Gruppe",
+            Language::Fr => "Confidentialité pour le groupe actif",
+            Language::En => "Privacy for Active Sync Group",
+        }
+        .into(),
+        sync_privacy_desc: match lang {
+            Language::De => "Freunde außerhalb deiner aktiven Sync-Gruppe sehen immer nur deinen Online-Status. Diese Filter gelten nur für deine gewählte Gruppe.",
+            Language::Fr => "Les amis hors de votre groupe actif ne voient que votre statut en ligne. Ces filtres s'appliquent uniquement au groupe sélectionné.",
+            Language::En => "Friends outside your active sync group only ever see your online status. These filters apply solely to your selected group.",
+        }
+        .into(),
+        sync_share_location: match lang {
+            Language::De => "Standort & System teilen",
+            Language::Fr => "Partager la position et le système",
+            Language::En => "Share location & star system",
+        }
+        .into(),
+        sync_share_shard: match lang {
+            Language::De => "Shard & Region teilen (für Shard-Abgleich)",
+            Language::Fr => "Partager shard et région (vérification de shard)",
+            Language::En => "Share shard & region (for shard check)",
+        }
+        .into(),
+        sync_share_ship: match lang {
+            Language::De => "Aktuelles Schiff teilen",
+            Language::Fr => "Partager le vaisseau actuel",
+            Language::En => "Share current ship",
+        }
+        .into(),
+        sync_share_ship_vitals: match lang {
+            Language::De => "Schiffsstatus (Hülle, Schilde, Treibstoff)",
+            Language::Fr => "État du vaisseau (coque, boucliers, carburant)",
+            Language::En => "Ship status (hull, shields, fuel)",
+        }
+        .into(),
+        sync_share_quantum: match lang {
+            Language::De => "Quantum-Status, Ziel & ETA",
+            Language::Fr => "État Quantum, destination et ETA",
+            Language::En => "Quantum status, destination & ETA",
+        }
+        .into(),
+        sync_share_contract: match lang {
+            Language::De => "Aktiven Auftrag teilen",
+            Language::Fr => "Partager la mission active",
+            Language::En => "Share active contract",
+        }
+        .into(),
+        sync_share_combat: match lang {
+            Language::De => "Combat-Warnungen (Beschuss / Rakete)",
+            Language::Fr => "Alertes de combat (tirs / missiles)",
+            Language::En => "Combat alerts (under fire / missile)",
+        }
+        .into(),
+        sync_share_downed_sos: match lang {
+            Language::De => "Automatisches Gruppen-Downed-SOS",
+            Language::Fr => "SOS de groupe automatique (à terre)",
+            Language::En => "Automatic group downed SOS",
+        }
+        .into(),
+        sync_share_crimestat: match lang {
+            Language::De => "CrimeStat teilen",
+            Language::Fr => "Partager le CrimeStat",
+            Language::En => "Share CrimeStat",
+        }
+        .into(),
+        overlay_title: match lang {
+            Language::De => "In-Game Overlay (EAC-sicher)",
+            Language::Fr => "Overlay en jeu (compatible EAC)",
+            Language::En => "In-Game Overlay (EAC-safe)",
+        }
+        .into(),
+        overlay_btn_toggle: match lang {
+            Language::De => "Overlay umschalten",
+            Language::Fr => "Basculer l'overlay",
+            Language::En => "Toggle Overlay",
+        }
+        .into(),
+        overlay_desc: match lang {
+            Language::De => "Externes Always-on-Top-Fenster ohne DLL-Injection. Funktioniert im Modus Borderless Windowed oder auf dem Zweitmonitor.",
+            Language::Fr => "Fenêtre externe toujours au premier plan sans injection de DLL. Fonctionne en mode fenêtré sans bordure ou sur un second écran.",
+            Language::En => "External always-on-top window without DLL injection. Works in Borderless Windowed mode or on a second monitor.",
+        }
+        .into(),
+        overlay_enable_label: match lang {
+            Language::De => "Overlay aktiviert",
+            Language::Fr => "Overlay activé",
+            Language::En => "Overlay enabled",
+        }
+        .into(),
+        overlay_auto_show_label: match lang {
+            Language::De => "Automatisch starten, wenn Star Citizen läuft",
+            Language::Fr => "Ouvrir automatiquement quand Star Citizen est lancé",
+            Language::En => "Auto-show when Star Citizen is running",
+        }
+        .into(),
+        overlay_hotkey_visible_label: match lang {
+            Language::De => "Hotkey Ein-/Ausblenden",
+            Language::Fr => "Raccourci afficher/masquer",
+            Language::En => "Show/Hide hotkey",
+        }
+        .into(),
+        overlay_hotkey_interactive_label: match lang {
+            Language::De => "Hotkey Interaktiv-Modus",
+            Language::Fr => "Raccourci mode interactif",
+            Language::En => "Interactive mode hotkey",
+        }
+        .into(),
+        overlay_opacity_label: match lang {
+            Language::De => "Deckkraft (%)",
+            Language::Fr => "Opacité (%)",
+            Language::En => "Opacity (%)",
+        }
+        .into(),
+        overlay_show_ships: match lang {
+            Language::De => "Schiffs- & Crew-Karten anzeigen",
+            Language::Fr => "Afficher les cartes vaisseau & équipage",
+            Language::En => "Show ship & crew cards",
+        }
+        .into(),
+        overlay_show_contracts: match lang {
+            Language::De => "Offene Aufträge anzeigen",
+            Language::Fr => "Afficher les contrats ouverts",
+            Language::En => "Show open contracts",
+        }
+        .into(),
+        overlay_show_sos: match lang {
+            Language::De => "Downed-SOS-Banner anzeigen",
+            Language::Fr => "Afficher la bannière SOS",
+            Language::En => "Show downed SOS banner",
+        }
+        .into(),
+        overlay_show_shard: match lang {
+            Language::De => "Shard-Abgleich-Warnung anzeigen",
+            Language::Fr => "Afficher l'alerte de shard différent",
+            Language::En => "Show shard mismatch warning",
+        }
+        .into(),
+        overlay_show_pings: match lang {
+            Language::De => "Quick-Ping-Ticker anzeigen",
+            Language::Fr => "Afficher le fil des pings rapides",
+            Language::En => "Show quick ping ticker",
         }
         .into(),
         btn_defaults: tr.settings_reset.into(),
@@ -2169,37 +2372,6 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         .into(),
     );
     win.set_bp_enabled(bp_cfg.enabled);
-    // Sync & Overlay Tab 8 initial populate only once when fields are empty
-    if win.get_sync_webapp_url().is_empty() && !st.config.sync.webapp_url.is_empty() {
-        win.set_sync_enabled(st.config.sync.enabled);
-        win.set_sync_webapp_url(st.config.sync.webapp_url.as_str().into());
-        win.set_sync_ws_url(st.config.sync.ws_url.as_str().into());
-        win.set_sync_auto_away_text(st.config.sync.auto_away_minutes.to_string().into());
-        win.set_sync_sound_alerts(st.config.sync.overlay_sound_alerts);
-        win.set_sync_share_location(st.config.sync.share_location);
-        win.set_sync_share_shard(st.config.sync.share_shard);
-        win.set_sync_share_ship(st.config.sync.share_ship);
-        win.set_sync_share_ship_vitals(st.config.sync.share_ship_vitals);
-        win.set_sync_share_quantum(st.config.sync.share_quantum);
-        win.set_sync_share_contract(st.config.sync.share_contract);
-        win.set_sync_share_combat(st.config.sync.share_combat);
-        win.set_sync_share_downed_sos(st.config.sync.share_downed_sos);
-        win.set_sync_share_crimestat(st.config.sync.share_crimestat);
-        win.set_overlay_enabled(st.config.overlay.enabled);
-        win.set_overlay_auto_show(st.config.overlay.auto_show_in_game);
-        win.set_overlay_opacity_text(
-            format!("{}", (st.config.overlay.opacity * 100.0).round() as i32).into(),
-        );
-        win.set_overlay_hotkey_visible(st.config.overlay.hotkey_toggle_visible.as_str().into());
-        win.set_overlay_hotkey_interactive(
-            st.config.overlay.hotkey_toggle_interactive.as_str().into(),
-        );
-        win.set_overlay_show_ships(st.config.overlay.show_ships);
-        win.set_overlay_show_contracts(st.config.overlay.show_contracts);
-        win.set_overlay_show_pings(st.config.overlay.show_pings);
-        win.set_overlay_show_sos(st.config.overlay.show_sos);
-        win.set_overlay_show_shard(st.config.overlay.show_shard_warning);
-    }
     win.set_sync_token_saved_hint(st.sync_token_originally_set);
     if let Ok(guard) = st.sync_test_result.lock() {
         if let Some((ref msg, level)) = *guard {
@@ -2598,6 +2770,37 @@ pub fn run_settings_window() -> bool {
     run_settings_window_on_tab(3)
 }
 
+fn populate_sync_tab(win: &SettingsWindow, st: &SettingsState) {
+    win.set_sync_enabled(st.config.sync.enabled);
+    win.set_sync_webapp_url(st.config.sync.webapp_url.as_str().into());
+    win.set_sync_ws_url(st.config.sync.ws_url.as_str().into());
+    win.set_sync_auto_away_text(st.config.sync.auto_away_minutes.to_string().into());
+    win.set_sync_sound_alerts(st.config.sync.overlay_sound_alerts);
+    win.set_sync_share_location(st.config.sync.share_location);
+    win.set_sync_share_shard(st.config.sync.share_shard);
+    win.set_sync_share_ship(st.config.sync.share_ship);
+    win.set_sync_share_ship_vitals(st.config.sync.share_ship_vitals);
+    win.set_sync_share_quantum(st.config.sync.share_quantum);
+    win.set_sync_share_contract(st.config.sync.share_contract);
+    win.set_sync_share_combat(st.config.sync.share_combat);
+    win.set_sync_share_downed_sos(st.config.sync.share_downed_sos);
+    win.set_sync_share_crimestat(st.config.sync.share_crimestat);
+    win.set_overlay_enabled(st.config.overlay.enabled);
+    win.set_overlay_auto_show(st.config.overlay.auto_show_in_game);
+    win.set_overlay_opacity_text(
+        format!("{}", (st.config.overlay.opacity * 100.0).round() as i32).into(),
+    );
+    win.set_overlay_hotkey_visible(st.config.overlay.hotkey_toggle_visible.as_str().into());
+    win.set_overlay_hotkey_interactive(
+        st.config.overlay.hotkey_toggle_interactive.as_str().into(),
+    );
+    win.set_overlay_show_ships(st.config.overlay.show_ships);
+    win.set_overlay_show_contracts(st.config.overlay.show_contracts);
+    win.set_overlay_show_pings(st.config.overlay.show_pings);
+    win.set_overlay_show_sos(st.config.overlay.show_sos);
+    win.set_overlay_show_shard(st.config.overlay.show_shard_warning);
+}
+
 /// Öffnet das Einstellungsfenster direkt auf einem bestimmten Tab.
 pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
     let process_started_ms = current_unix_ms();
@@ -2613,6 +2816,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
     let state = Rc::new(RefCell::new(SettingsState::new(config, write_path, false)));
 
     sync_settings_ui(&win, &state.borrow(), &icons);
+    populate_sync_tab(&win, &state.borrow());
 
     macro_rules! bind {
         ($method:ident, |$st:ident, $w:ident $(, $arg:ident)*| $body:block) => {{
@@ -3126,7 +3330,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         st.autostart_enabled = v;
     });
 
-    bind!(on_reset_defaults, |st, _w| {
+    bind!(on_reset_defaults, |st, w| {
         let preserved_dirs = st.config.sc_base_dirs.clone();
         let preserved_setup = st.config.setup_completed;
         st.config = Config::default();
@@ -3134,6 +3338,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         st.config.setup_completed = preserved_setup;
         st.port_input = st.config.telemetry_port.to_string();
         st.error_msg = None;
+        populate_sync_tab(&w, &st);
     });
     bind!(on_toggle_widget, |st, _w, id, enabled| {
         if let Some(wid) = WidgetId::from_id(id) {
@@ -3198,6 +3403,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             st.status_msg = Some(msg.to_string());
             if let Some(w) = weak.upgrade() {
                 sync_settings_ui(&w, &st, &icons_rc);
+                populate_sync_tab(&w, &st);
             }
         });
     }
@@ -3217,11 +3423,23 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         let weak = win.as_weak();
         win.on_sync_token_clear(move || {
             let _ = secret_store::clear_client_token();
-            st_rc.borrow_mut().sync_token_originally_set = false;
+            let lang = {
+                let mut st = st_rc.borrow_mut();
+                st.sync_token_originally_set = false;
+                if let Ok(mut g) = st.sync_test_result.lock() {
+                    *g = None;
+                }
+                st.active_language()
+            };
+            let msg = match lang {
+                Language::De => "Token entfernt.",
+                Language::En => "Token cleared.",
+                Language::Fr => "Jeton supprimé.",
+            };
             if let Some(w) = weak.upgrade() {
                 w.set_sync_token_input("".into());
                 w.set_sync_token_saved_hint(false);
-                w.set_sync_test_status("Token entfernt.".into());
+                w.set_sync_test_status(msg.into());
                 w.set_sync_test_level(0);
             }
         });
@@ -3238,9 +3456,20 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             } else {
                 secret_store::load_client_token().unwrap_or_default()
             };
-            w.set_sync_test_status("Prüfe Verbindung...".into());
+            let (slot, lang) = {
+                let st = st_rc.borrow();
+                if let Ok(mut g) = st.sync_test_result.lock() {
+                    *g = None;
+                }
+                (Arc::clone(&st.sync_test_result), st.active_language())
+            };
+            let msg = match lang {
+                Language::De => "Prüfe Verbindung...",
+                Language::En => "Testing connection...",
+                Language::Fr => "Test de connexion...",
+            };
+            w.set_sync_test_status(msg.into());
             w.set_sync_test_level(0);
-            let slot = Arc::clone(&st_rc.borrow().sync_test_result);
             std::thread::spawn(move || {
                 let res = crate::sync_client::test_client_connection(&url, &tok);
                 if let Ok(mut g) = slot.lock() {
@@ -3322,6 +3551,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                         };
                         st.status_msg = Some(saved_text.to_string());
                         sync_settings_ui(&w, &st, &icons_rc);
+                        populate_sync_tab(&w, &st);
                     }
                     Err(err) => {
                         st.status_msg = None;

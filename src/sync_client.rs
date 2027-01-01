@@ -78,7 +78,7 @@ pub fn start_sync_service() -> SyncHandle {
     let (state_tx, state_rx) = watch::channel(ui_state);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<IpcCommand>();
 
-    let _ = ipc::spawn_ipc_hub(state_rx, cmd_tx);
+    let _ = ipc::spawn_ipc_hub(state_rx, cmd_tx.clone());
 
     let bg_toggle = Arc::clone(&overlay_toggle_flag);
     let bg_shutdown = Arc::clone(&shutdown);
@@ -95,6 +95,7 @@ pub fn start_sync_service() -> SyncHandle {
             state_tx,
             feed_rx,
             cmd_rx,
+            cmd_tx,
             bg_toggle,
             bg_shutdown,
         ));
@@ -183,10 +184,15 @@ fn fetch_session_and_bootstrap(
 
     let ws_url = if !cfg.ws_url.trim().is_empty() {
         cfg.ws_url.trim().to_string()
-    } else if let Some(u) = jwt_resp.get("ws_url").and_then(|v| v.as_str()) {
+    } else if let Some(u) = jwt_resp
+        .get("ws_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         u.to_string()
     } else {
-        return Err("Keine WebSocket-URL konfiguriert".to_string());
+        "wss://srv.citizenlink.space/ws/v1".to_string()
     };
 
     let me_resp: Value = ureq::get(&format!("{base}/api/v1/client/me"))
@@ -325,6 +331,7 @@ async fn run_sync_loop(
     state_tx: watch::Sender<SyncUiState>,
     mut feed_rx: mpsc::UnboundedReceiver<SyncFeedEvent>,
     mut cmd_rx: mpsc::UnboundedReceiver<IpcCommand>,
+    cmd_tx: mpsc::UnboundedSender<IpcCommand>,
     overlay_toggle_flag: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -811,6 +818,24 @@ async fn run_sync_loop(
                                     let _ = ws_tx.send(Message::Text(frame.to_string().into())).await;
                                 }
                             }
+                            IpcCommand::JoinOrgGroup { group_ulid } => {
+                                let base = cfg.webapp_url.trim().trim_end_matches('/').to_string();
+                                let tok = token_str.clone();
+                                let tx_refresh = cmd_tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let auth = format!("Bearer {}", tok.trim());
+                                    let res = ureq::post(&format!(
+                                        "{base}/api/v1/client/groups/{group_ulid}/join-org"
+                                    ))
+                                    .set("Authorization", &auth)
+                                    .set("Accept", "application/json")
+                                    .timeout(Duration::from_secs(8))
+                                    .call();
+                                    if res.is_ok() {
+                                        let _ = tx_refresh.send(IpcCommand::RefreshAll);
+                                    }
+                                });
+                            }
                             rest_cmd => {
                                 let base = cfg.webapp_url.trim().trim_end_matches('/').to_string();
                                 let tok = token_str.clone();
@@ -867,13 +892,6 @@ where
 fn dispatch_rest_command(base: &str, token: &str, active_gid: Option<&str>, cmd: IpcCommand) {
     let auth = format!("Bearer {}", token.trim());
     match cmd {
-        IpcCommand::JoinOrgGroup { group_ulid } => {
-            let _ = ureq::post(&format!("{base}/api/v1/client/groups/{group_ulid}/join-org"))
-                .set("Authorization", &auth)
-                .set("Accept", "application/json")
-                .timeout(Duration::from_secs(8))
-                .call();
-        }
         IpcCommand::AssignSelfToShip {
             ship_ulid,
             crew_role,

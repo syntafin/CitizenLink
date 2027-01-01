@@ -2790,13 +2790,37 @@ fn apply_sync_state_to_main_window(
     let sos_items: Vec<SocialSosItem> = st
         .active_sos
         .iter()
-        .map(|s| SocialSosItem {
-            alert_id: s.alert_id.as_str().into(),
-            pilot: s.user_name.as_str().into(),
-            location: s.location.clone().unwrap_or_default().into(),
-            rescuers: s.claimed_by_user_ulids.join(", ").into(),
-            is_claimed_by_me: s.claimed_by_user_ulids.iter().any(|u| u == my_ulid),
-            can_claim: s.user_ulid != my_ulid,
+        .map(|s| {
+            let rescuer_names: Vec<String> = s
+                .claimed_by_user_ulids
+                .iter()
+                .map(|uid| {
+                    st.live_members
+                        .iter()
+                        .find(|m| &m.user_ulid == uid)
+                        .map(|m| m.name.clone())
+                        .or_else(|| {
+                            st.friends
+                                .iter()
+                                .find(|f| &f.ulid == uid)
+                                .map(|f| f.name.clone())
+                        })
+                        .or_else(|| {
+                            (st.user_ulid.as_deref() == Some(uid.as_str()))
+                                .then(|| st.user_name.clone())
+                                .flatten()
+                        })
+                        .unwrap_or_else(|| uid.clone())
+                })
+                .collect();
+            SocialSosItem {
+                alert_id: s.alert_id.as_str().into(),
+                pilot: s.user_name.as_str().into(),
+                location: s.location.clone().unwrap_or_default().into(),
+                rescuers: rescuer_names.join(", ").into(),
+                is_claimed_by_me: s.claimed_by_user_ulids.iter().any(|u| u == my_ulid),
+                can_claim: s.user_ulid != my_ulid,
+            }
         })
         .collect();
     win.set_sync_sos(ModelRc::new(VecModel::from(sos_items)));

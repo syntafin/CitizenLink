@@ -213,7 +213,7 @@ export component SettingsWindow inherits Window {
     min-height: 560px;
 
     in property <UiTexts> tr;
-    in-out property <int> active-tab: 3; // 3=General, 0=Layout, 1=Telemetry, 6=Widgets, 2=Privacy, 4=Alerts, 5=Blueprints, 8=Sync (WIP), 7=About/Updates
+    in-out property <int> active-tab: 3; // 3=General, 0=Layout, 1=Telemetry, 6=Widgets, 2=Privacy, 4=Alerts, 5=Blueprints, 8=Sync, 7=About/Updates
     in property <string> error-message;
     in property <string> status-message;
     in property <string> app-version;
@@ -1150,18 +1150,18 @@ export component SettingsWindow inherits Window {
                         spacing: 16px;
 
                         Card {
-                            SectionTitle { text: "CitizenLink Synchronisation"; }
-                            MutedText { text: "Verbinde diesen Desktop-Client mit deinem CitizenLink-Konto, um Online-Status mit Freunden und Live-Telemetrie ausschließlich mit deiner aktiven Sync-Gruppe zu teilen."; }
+                            SectionTitle { text: root.tr.sync-title; }
+                            MutedText { text: root.tr.sync-desc; }
 
                             SettingToggleRow {
-                                label: "Echtzeit-Synchronisation aktivieren";
-                                description: "Hält eine sichere WebSocket-Verbindung zum CitizenLink-Server.";
+                                label: root.tr.sync-enable-label;
+                                description: root.tr.sync-enable-desc;
                                 checked <=> root.sync-enabled;
                             }
 
                             VerticalLayout {
                                 spacing: 4px;
-                                Text { text: "WebApp-URL"; font-size: 12px; color: Theme.text-secondary; }
+                                Text { text: root.tr.sync-webapp-url-label; font-size: 12px; color: Theme.text-secondary; }
                                 LineEdit {
                                     text <=> root.sync-webapp-url;
                                     placeholder-text: "https://citizenlink.space";
@@ -1170,30 +1170,30 @@ export component SettingsWindow inherits Window {
 
                             VerticalLayout {
                                 spacing: 4px;
-                                Text { text: "WebSocket-URL (optional, sonst automatisch aus WebApp-URL)"; font-size: 12px; color: Theme.text-secondary; }
+                                Text { text: root.tr.sync-ws-url-label; font-size: 12px; color: Theme.text-secondary; }
                                 LineEdit {
                                     text <=> root.sync-ws-url;
-                                    placeholder-text: "wss://ws.citizenlink.space/ws/v1";
+                                    placeholder-text: "wss://srv.citizenlink.space/ws/v1";
                                 }
                             }
 
                             VerticalLayout {
                                 spacing: 4px;
-                                Text { text: "Client-Token (DPAPI-verschlüsselt gespeichert)"; font-size: 12px; color: Theme.text-secondary; }
+                                Text { text: root.tr.sync-token-label; font-size: 12px; color: Theme.text-secondary; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     LineEdit {
                                         horizontal-stretch: 1;
                                         input-type: password;
                                         text <=> root.sync-token-input;
-                                        placeholder-text: root.sync-token-saved-hint ? "•••••••• (gespeichert)" : "cl_...";
+                                        placeholder-text: root.sync-token-saved-hint ? root.tr.sync-token-saved-placeholder : "cl_...";
                                     }
                                     Button {
-                                        text: "Testen";
+                                        text: root.tr.sync-btn-test;
                                         clicked => { root.sync-test-connection(); }
                                     }
                                     if root.sync-token-saved-hint : Button {
-                                        text: "Löschen";
+                                        text: root.tr.sync-btn-clear;
                                         clicked => { root.sync-token-clear(); }
                                     }
                                 }
@@ -1210,74 +1210,74 @@ export component SettingsWindow inherits Window {
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     spacing: 4px;
-                                    Text { text: "Auto-Away nach (Minuten, 0 = aus)"; font-size: 12px; color: Theme.text-secondary; }
+                                    Text { text: root.tr.sync-auto-away-label; font-size: 12px; color: Theme.text-secondary; }
                                     LineEdit { text <=> root.sync-auto-away-text; width: 120px; }
                                 }
                             }
 
                             SettingToggleRow {
-                                label: "Sound-Hinweis bei Gruppen-SOS";
-                                description: "Bleibt im DND-Status automatisch stumm.";
+                                label: root.tr.sync-sound-label;
+                                description: root.tr.sync-sound-desc;
                                 checked <=> root.sync-sound-alerts;
                             }
                         }
 
                         Card {
-                            SectionTitle { text: "Privatsphäre für aktive Sync-Gruppe"; }
-                            MutedText { text: "Freunde außerhalb deiner aktiven Sync-Gruppe sehen immer nur deinen Online-Status. Diese Filter gelten nur für deine gewählte Gruppe."; }
+                            SectionTitle { text: root.tr.sync-privacy-title; }
+                            MutedText { text: root.tr.sync-privacy-desc; }
 
-                            SettingToggleRow { label: "Standort & System teilen"; checked <=> root.sync-share-location; }
-                            SettingToggleRow { label: "Shard & Region teilen (für Shard-Abgleich)"; checked <=> root.sync-share-shard; }
-                            SettingToggleRow { label: "Aktuelles Schiff teilen"; checked <=> root.sync-share-ship; }
-                            SettingToggleRow { label: "Schiffsstatus (Hülle, Schilde, Treibstoff)"; checked <=> root.sync-share-ship-vitals; }
-                            SettingToggleRow { label: "Quantum-Status, Ziel & ETA"; checked <=> root.sync-share-quantum; }
-                            SettingToggleRow { label: "Aktiven Auftrag teilen"; checked <=> root.sync-share-contract; }
-                            SettingToggleRow { label: "Combat-Warnungen (Beschuss / Rakete)"; checked <=> root.sync-share-combat; }
-                            SettingToggleRow { label: "Automatisches Gruppen-Downed-SOS"; checked <=> root.sync-share-downed-sos; }
-                            SettingToggleRow { label: "CrimeStat teilen"; checked <=> root.sync-share-crimestat; }
+                            SettingToggleRow { label: root.tr.sync-share-location; checked <=> root.sync-share-location; }
+                            SettingToggleRow { label: root.tr.sync-share-shard; checked <=> root.sync-share-shard; }
+                            SettingToggleRow { label: root.tr.sync-share-ship; checked <=> root.sync-share-ship; }
+                            SettingToggleRow { label: root.tr.sync-share-ship-vitals; checked <=> root.sync-share-ship-vitals; }
+                            SettingToggleRow { label: root.tr.sync-share-quantum; checked <=> root.sync-share-quantum; }
+                            SettingToggleRow { label: root.tr.sync-share-contract; checked <=> root.sync-share-contract; }
+                            SettingToggleRow { label: root.tr.sync-share-combat; checked <=> root.sync-share-combat; }
+                            SettingToggleRow { label: root.tr.sync-share-downed-sos; checked <=> root.sync-share-downed-sos; }
+                            SettingToggleRow { label: root.tr.sync-share-crimestat; checked <=> root.sync-share-crimestat; }
                         }
 
                         Card {
                             HorizontalLayout {
                                 alignment: space-between;
-                                SectionTitle { text: "In-Game Overlay (EAC-sicher)"; }
+                                SectionTitle { text: root.tr.overlay-title; }
                                 Button {
-                                    text: "Overlay umschalten";
+                                    text: root.tr.overlay-btn-toggle;
                                     clicked => { root.sync-toggle-overlay(); }
                                 }
                             }
-                            MutedText { text: "Externes Always-on-Top-Fenster ohne DLL-Injection. Funktioniert im Modus Borderless Windowed oder auf dem Zweitmonitor."; }
+                            MutedText { text: root.tr.overlay-desc; }
 
-                            SettingToggleRow { label: "Overlay aktiviert"; checked <=> root.overlay-enabled; }
-                            SettingToggleRow { label: "Automatisch starten, wenn Star Citizen läuft"; checked <=> root.overlay-auto-show; }
+                            SettingToggleRow { label: root.tr.overlay-enable-label; checked <=> root.overlay-enabled; }
+                            SettingToggleRow { label: root.tr.overlay-auto-show-label; checked <=> root.overlay-auto-show; }
 
                             HorizontalLayout {
                                 spacing: 10px;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     spacing: 4px;
-                                    Text { text: "Hotkey Ein-/Ausblenden"; font-size: 12px; color: Theme.text-secondary; }
+                                    Text { text: root.tr.overlay-hotkey-visible-label; font-size: 12px; color: Theme.text-secondary; }
                                     LineEdit { text <=> root.overlay-hotkey-visible; }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     spacing: 4px;
-                                    Text { text: "Hotkey Interaktiv-Modus"; font-size: 12px; color: Theme.text-secondary; }
+                                    Text { text: root.tr.overlay-hotkey-interactive-label; font-size: 12px; color: Theme.text-secondary; }
                                     LineEdit { text <=> root.overlay-hotkey-interactive; }
                                 }
                                 VerticalLayout {
                                     width: 90px;
                                     spacing: 4px;
-                                    Text { text: "Deckkraft (%)"; font-size: 12px; color: Theme.text-secondary; }
+                                    Text { text: root.tr.overlay-opacity-label; font-size: 12px; color: Theme.text-secondary; }
                                     LineEdit { text <=> root.overlay-opacity-text; }
                                 }
                             }
 
-                            SettingToggleRow { label: "Schiffs- & Crew-Karten anzeigen"; checked <=> root.overlay-show-ships; }
-                            SettingToggleRow { label: "Offene Aufträge anzeigen"; checked <=> root.overlay-show-contracts; }
-                            SettingToggleRow { label: "Downed-SOS-Banner anzeigen"; checked <=> root.overlay-show-sos; }
-                            SettingToggleRow { label: "Shard-Abgleich-Warnung anzeigen"; checked <=> root.overlay-show-shard; }
-                            SettingToggleRow { label: "Quick-Ping-Ticker anzeigen"; checked <=> root.overlay-show-pings; }
+                            SettingToggleRow { label: root.tr.overlay-show-ships; checked <=> root.overlay-show-ships; }
+                            SettingToggleRow { label: root.tr.overlay-show-contracts; checked <=> root.overlay-show-contracts; }
+                            SettingToggleRow { label: root.tr.overlay-show-sos; checked <=> root.overlay-show-sos; }
+                            SettingToggleRow { label: root.tr.overlay-show-shard; checked <=> root.overlay-show-shard; }
+                            SettingToggleRow { label: root.tr.overlay-show-pings; checked <=> root.overlay-show-pings; }
                         }
                     }
 
