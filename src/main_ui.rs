@@ -2110,6 +2110,14 @@ fn sync_main_window(
 }
 
 pub fn run_main_window(initial_tab: i32) {
+    let Some(_instance_guard) = crate::single_instance::SingleInstanceGuard::try_acquire(
+        crate::single_instance::SingleInstanceSlot::MainWindow,
+    ) else {
+        crate::overlay_win32::allow_any_foreground_window();
+        crate::config::request_main_window_focus_tab(initial_tab);
+        return;
+    };
+
     let process_started_ms = current_unix_ms();
     clear_main_window_close_request();
 
@@ -2143,6 +2151,7 @@ pub fn run_main_window(initial_tab: i32) {
     }
     {
         win.on_open_settings(move |tab| {
+            crate::overlay_win32::allow_any_foreground_window();
             if let Ok(exe) = std::env::current_exe() {
                 let mut cmd = std::process::Command::new(exe);
                 if tab >= 0 {
@@ -2654,10 +2663,11 @@ pub fn run_main_window(initial_tab: i32) {
                 return;
             }
             if let Some(w) = weak.upgrade() {
-                if let Some(target_tab) = crate::config::take_main_window_tab_request() {
-                    let target_tab = target_tab.clamp(0, 3);
+                if let Some(req) = crate::config::take_main_window_tab_request() {
+                    let target_tab = req.tab.clamp(0, 3);
                     if let Some(hwnd) = crate::overlay_win32::find_current_process_hwnd() {
-                        if w.get_active_tab() == target_tab
+                        if req.toggle_if_foreground
+                            && w.get_active_tab() == target_tab
                             && crate::overlay_win32::is_hwnd_foreground(hwnd)
                         {
                             let _ = w.hide();

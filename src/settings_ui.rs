@@ -2978,6 +2978,14 @@ fn populate_sync_tab(win: &SettingsWindow, st: &SettingsState) {
 
 /// Öffnet das Einstellungsfenster direkt auf einem bestimmten Tab.
 pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
+    let Some(_instance_guard) = crate::single_instance::SingleInstanceGuard::try_acquire(
+        crate::single_instance::SingleInstanceSlot::SettingsWindow,
+    ) else {
+        crate::overlay_win32::allow_any_foreground_window();
+        crate::config::request_settings_focus_tab(initial_tab);
+        return false;
+    };
+
     let process_started_ms = current_unix_ms();
     let read_path = resolve_config_path();
     let write_path = resolve_writable_config_path();
@@ -3932,7 +3940,10 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         let weak = win.as_weak();
         hotkey_timer.start(SlintTimerMode::Repeated, Duration::from_millis(40), move || {
             let Some(w) = weak.upgrade() else { return };
-            if crate::config::take_settings_focus_request() {
+            if let Some(maybe_tab) = crate::config::take_settings_focus_request() {
+                if let Some(tab) = maybe_tab {
+                    w.set_active_tab(tab.clamp(0, 9));
+                }
                 if let Some(hwnd) = crate::overlay_win32::find_current_process_hwnd() {
                     crate::overlay_win32::bring_hwnd_to_front(hwnd);
                 }
@@ -4000,6 +4011,14 @@ fn set_hotkey_slot_value(win: &SettingsWindow, slot: i32, val: &str) {
 
 /// Öffnet den integrierten 3-Schritt-Onboarding-Assistenten. Gibt `true` zurück, wenn abgeschlossen.
 pub fn run_onboarding_window() -> bool {
+    let Some(_instance_guard) = crate::single_instance::SingleInstanceGuard::try_acquire(
+        crate::single_instance::SingleInstanceSlot::OnboardingWindow,
+    ) else {
+        crate::overlay_win32::allow_any_foreground_window();
+        crate::config::request_onboarding_focus();
+        return false;
+    };
+
     let process_started_ms = current_unix_ms();
     let read_path = resolve_config_path();
     let write_path = resolve_writable_config_path();
@@ -4109,12 +4128,17 @@ pub fn run_onboarding_window() -> bool {
         let st_rc = Rc::clone(&state);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
-        timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
+        timer.start(SlintTimerMode::Repeated, Duration::from_millis(150), move || {
             if is_shutdown_all_requested_since(process_started_ms) {
                 if let Some(w) = weak.upgrade() {
                     let _ = w.hide();
                 }
                 return;
+            }
+            if crate::config::take_onboarding_focus_request() {
+                if let Some(hwnd) = crate::overlay_win32::find_current_process_hwnd() {
+                    crate::overlay_win32::bring_hwnd_to_front(hwnd);
+                }
             }
             if let Some(w) = weak.upgrade() {
                 let st = st_rc.borrow();

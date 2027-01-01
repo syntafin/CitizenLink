@@ -222,6 +222,12 @@ fn build_overlay_contracts(state: &SyncUiState) -> Vec<OverlayContractItem> {
 }
 
 pub fn run_overlay_window() {
+    let Some(_instance_guard) = crate::single_instance::SingleInstanceGuard::try_acquire(
+        crate::single_instance::SingleInstanceSlot::OverlayWindow,
+    ) else {
+        return;
+    };
+
     let process_started_ms = current_unix_ms();
     let cfg_path = resolve_config_path();
     let mut cfg = Config::load(&cfg_path);

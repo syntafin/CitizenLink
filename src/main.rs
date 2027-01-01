@@ -19,6 +19,7 @@ mod overlay_win32;
 mod parser;
 mod secret_store;
 mod settings_ui;
+mod single_instance;
 mod state;
 mod sync_client;
 mod sync_protocol;
@@ -145,6 +146,10 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
 
             if sync_handle.take_overlay_toggle_request() || config::take_overlay_toggle_request() {
                 let _ = proxy.send_event(AppEvent::ToggleOverlay);
+            }
+
+            if let Some(tab) = config::take_tray_open_main_window_request() {
+                let _ = proxy.send_event(AppEvent::FocusOrOpenMainTab(tab));
             }
 
             let is_active = w_active.load(Ordering::SeqCst) && !config::is_presence_paused();
@@ -326,6 +331,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
 }
 
 struct TrayApp {
+    instance_guard: Option<single_instance::SingleInstanceGuard>,
     _tray: Option<TrayIcon>,
     status_item: MenuItem,
     show_hide_item: MenuItem,
@@ -352,6 +358,7 @@ enum AppEvent {
     ToggleOverlay,
     EnsureOverlayOpen,
     GlobalHotkey(hotkeys::GlobalHotkeyAction),
+    FocusOrOpenMainTab(i32),
     MainWindowClosed,
     PresenceActiveChanged(bool),
     SettingsSaved,
@@ -366,6 +373,7 @@ impl TrayApp {
         initial_config: &Config,
         proxy: winit::event_loop::EventLoopProxy<AppEvent>,
         open_app_on_start: bool,
+        instance_guard: single_instance::SingleInstanceGuard,
     ) -> Self {
         let lang = Language::from_config_str(&initial_config.language);
         let tr = lang.strings();
@@ -412,6 +420,7 @@ impl TrayApp {
         });
 
         Self {
+            instance_guard: Some(instance_guard),
             _tray: Some(tray),
             status_item,
             show_hide_item,
@@ -487,10 +496,18 @@ impl TrayApp {
     }
 
     fn open_or_focus_main_window(&self, tab: i32) {
+        self.open_or_focus_main_window_internal(tab, true);
+    }
+
+    fn open_or_focus_main_window_internal(&self, tab: i32, toggle_if_foreground: bool) {
         overlay_win32::allow_any_foreground_window();
         let clamped_tab = tab.clamp(0, 3);
         if self.main_window_open.load(Ordering::SeqCst) {
-            config::request_main_window_tab(clamped_tab);
+            if toggle_if_foreground {
+                config::request_main_window_tab(clamped_tab);
+            } else {
+                config::request_main_window_focus_tab(clamped_tab);
+            }
             return;
         }
         if self.main_window_open.swap(true, Ordering::SeqCst) {
@@ -617,6 +634,10 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 }
                 return;
             }
+            AppEvent::FocusOrOpenMainTab(tab) => {
+                self.open_or_focus_main_window_internal(tab, false);
+                return;
+            }
             AppEvent::MainWindowClosed => {
                 self.sync_show_hide_label();
                 return;
@@ -678,6 +699,7 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                     }
                 }
                 self._tray = None;
+                drop(self.instance_guard.take());
                 thread::sleep(Duration::from_millis(600));
                 if reopen_app {
                     updater::restart_self_with_args(&["--open-app"]);
@@ -853,18 +875,12 @@ fn main() {
         return;
     }
 
-    #[cfg(target_os = "windows")]
-    let _single_instance_mutex = {
-        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-        use windows_sys::Win32::System::Threading::CreateMutexW;
-
-        let name: Vec<u16> = "Local\\CitizenLink.TrayDaemon.v1\0".encode_utf16().collect();
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        if !handle.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            config::request_main_window_tab(0);
-            return;
-        }
-        handle
+    let Some(instance_guard) =
+        single_instance::SingleInstanceGuard::try_acquire(single_instance::SingleInstanceSlot::TrayDaemon)
+    else {
+        overlay_win32::allow_any_foreground_window();
+        config::request_tray_open_main_window(0);
+        return;
     };
 
     autostart::migrate_legacy_entry();
@@ -880,6 +896,7 @@ fn main() {
 
     config::set_presence_paused(false);
     config::clear_main_window_close_request();
+    let _ = config::take_tray_open_main_window_request();
     config::clear_shutdown_all_signal();
     config::clear_app_restart_request();
     config::set_hotkey_recording_active(false);
@@ -906,6 +923,6 @@ fn main() {
         }
     }));
 
-    let mut app = TrayApp::new(&initial_config, proxy, open_app_on_start);
+    let mut app = TrayApp::new(&initial_config, proxy, open_app_on_start, instance_guard);
     let _ = event_loop.run_app(&mut app);
 }

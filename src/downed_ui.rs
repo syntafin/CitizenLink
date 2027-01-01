@@ -221,6 +221,14 @@ fn sync_popup_ui(win: &DownedAlertWindow, st: &PopupState) {
 }
 
 pub fn run_downed_alert_window(ctx: DownedContext) {
+    let Some(_instance_guard) = crate::single_instance::SingleInstanceGuard::try_acquire(
+        crate::single_instance::SingleInstanceSlot::DownedAlertWindow,
+    ) else {
+        crate::overlay_win32::allow_any_foreground_window();
+        crate::config::request_downed_focus();
+        return;
+    };
+
     let process_started_ms = current_unix_ms();
     let config = Config::load(&resolve_config_path());
     let lang = Language::from_config_str(&config.language);
@@ -379,6 +387,11 @@ pub fn run_downed_alert_window(ctx: DownedContext) {
             if is_shutdown_all_requested_since(process_started_ms) {
                 let _ = w.hide();
                 return;
+            }
+            if crate::config::take_downed_focus_request() {
+                if let Some(hwnd) = crate::overlay_win32::find_current_process_hwnd() {
+                    crate::overlay_win32::bring_hwnd_to_front(hwnd);
+                }
             }
             let mut st = st_rc.borrow_mut();
 

@@ -598,8 +598,53 @@ pub fn take_overlay_toggle_interactive_request() -> bool {
     take_flag_file("overlay_interactive.req")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MainWindowTabRequest {
+    pub tab: i32,
+    pub toggle_if_foreground: bool,
+}
+
 pub fn request_main_window_tab(tab: i32) {
+    request_main_window_tab_mode(tab, true);
+}
+
+pub fn request_main_window_focus_tab(tab: i32) {
+    request_main_window_tab_mode(tab, false);
+}
+
+fn request_main_window_tab_mode(tab: i32, toggle_if_foreground: bool) {
     let path = appdata_flag_path("open_main_tab.req");
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let mode = if toggle_if_foreground { "toggle" } else { "focus" };
+    let _ = fs::write(path, format!("{tab}:{mode}"));
+}
+
+pub fn take_main_window_tab_request() -> Option<MainWindowTabRequest> {
+    let path = appdata_flag_path("open_main_tab.req");
+    let raw = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    let trimmed = raw.trim();
+    if let Some((tab_s, mode)) = trimmed.split_once(':') {
+        let tab = tab_s.parse::<i32>().ok()?;
+        Some(MainWindowTabRequest {
+            tab,
+            toggle_if_foreground: mode == "toggle",
+        })
+    } else {
+        let tab = trimmed.parse::<i32>().ok()?;
+        Some(MainWindowTabRequest {
+            tab,
+            toggle_if_foreground: true,
+        })
+    }
+}
+
+pub fn request_tray_open_main_window(tab: i32) {
+    let path = appdata_flag_path("tray_open_main.req");
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             let _ = fs::create_dir_all(parent);
@@ -608,8 +653,8 @@ pub fn request_main_window_tab(tab: i32) {
     let _ = fs::write(path, tab.to_string());
 }
 
-pub fn take_main_window_tab_request() -> Option<i32> {
-    let path = appdata_flag_path("open_main_tab.req");
+pub fn take_tray_open_main_window_request() -> Option<i32> {
+    let path = appdata_flag_path("tray_open_main.req");
     let raw = fs::read_to_string(&path).ok()?;
     let _ = fs::remove_file(&path);
     raw.trim().parse::<i32>().ok()
@@ -619,8 +664,43 @@ pub fn request_settings_focus() {
     write_flag_file("focus_settings.req");
 }
 
-pub fn take_settings_focus_request() -> bool {
-    take_flag_file("focus_settings.req")
+pub fn request_settings_focus_tab(tab: i32) {
+    let path = appdata_flag_path("focus_settings.req");
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let _ = fs::write(path, format!("tab:{tab}"));
+}
+
+/// Returns `Some(None)` to focus current tab, or `Some(Some(tab))` to switch tab and focus.
+pub fn take_settings_focus_request() -> Option<Option<i32>> {
+    let path = appdata_flag_path("focus_settings.req");
+    let raw = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    let trimmed = raw.trim();
+    if let Some(tab_s) = trimmed.strip_prefix("tab:") {
+        Some(tab_s.parse::<i32>().ok())
+    } else {
+        Some(None)
+    }
+}
+
+pub fn request_onboarding_focus() {
+    write_flag_file("focus_onboarding.req");
+}
+
+pub fn take_onboarding_focus_request() -> bool {
+    take_flag_file("focus_onboarding.req")
+}
+
+pub fn request_downed_focus() {
+    write_flag_file("focus_downed.req");
+}
+
+pub fn take_downed_focus_request() -> bool {
+    take_flag_file("focus_downed.req")
 }
 
 pub fn set_hotkey_recording_active(active: bool) {
