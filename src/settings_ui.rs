@@ -159,6 +159,10 @@ struct SettingsState {
     // CitizenLink Sync & Overlay (tab 8)
     sync_token_originally_set: bool,
     sync_test_result: Arc<Mutex<Option<(String, i32)>>>,
+
+    // Global Hotkeys recorder (tab 9)
+    recording_hotkey_slot: Option<i32>,
+    recording_started_ms: u128,
 }
 
 impl SettingsState {
@@ -238,6 +242,8 @@ impl SettingsState {
             update_status: Arc::new(Mutex::new(None)),
             sync_token_originally_set: secret_store::has_client_token(),
             sync_test_result: Arc::new(Mutex::new(None)),
+            recording_hotkey_slot: None,
+            recording_started_ms: 0,
         }
     }
 
@@ -687,10 +693,173 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "Synchronization",
         }
         .into(),
+        nav_hotkeys: match lang {
+            Language::De => "Hotkeys",
+            Language::Fr => "Raccourcis",
+            Language::En => "Hotkeys",
+        }
+        .into(),
         nav_about: match lang {
             Language::De => "Über / Updates",
             Language::Fr => "À propos / Mises à jour",
             Language::En => "About / Updates",
+        }
+        .into(),
+        hk_title: match lang {
+            Language::De => "Globale Hotkeys",
+            Language::Fr => "Raccourcis globaux",
+            Language::En => "Global Hotkeys",
+        }
+        .into(),
+        hk_desc: match lang {
+            Language::De => "Lege systemweite Tastenkombinationen fest, um das Overlay und CitizenLink-Bereiche direkt aus dem Spiel heraus zu öffnen.",
+            Language::Fr => "Définissez des raccourcis clavier globaux pour ouvrir l'overlay et les sections de CitizenLink directement depuis le jeu.",
+            Language::En => "Assign system-wide keyboard shortcuts to toggle the overlay and open CitizenLink views directly from in-game.",
+        }
+        .into(),
+        hk_hint: match lang {
+            Language::De => "Tipp: Klicke auf «Aufnehmen» und drücke deine Kombination (Esc bricht ab). Normale Tasten benötigen Strg, Alt, Shift oder Win; F1–F24, Pause, Einfg, Druck und Rollen funktionieren auch allein. Leer lassen deaktiviert den Hotkey.",
+            Language::Fr => "Astuce : cliquez sur «Enregistrer» puis appuyez sur votre combinaison (Échap annule). Les touches standards nécessitent Ctrl, Alt, Maj ou Win ; F1–F24, Pause, Inser, Impr. écran et Arrêt défil. fonctionnent seules. Laisser vide désactive le raccourci.",
+            Language::En => "Tip: Click «Record» and press your combo (Esc cancels). Regular keys require Ctrl, Alt, Shift, or Win; F1–F24, Pause, Insert, PrintScreen, and ScrollLock also work standalone. Leave empty to disable.",
+        }
+        .into(),
+        hk_btn_record: match lang {
+            Language::De => "Aufnehmen",
+            Language::Fr => "Enregistrer",
+            Language::En => "Record",
+        }
+        .into(),
+        hk_btn_recording: match lang {
+            Language::De => "Drücken… (Esc)",
+            Language::Fr => "Appuyez… (Échap)",
+            Language::En => "Press… (Esc)",
+        }
+        .into(),
+        hk_btn_clear: match lang {
+            Language::De => "Leeren",
+            Language::Fr => "Effacer",
+            Language::En => "Clear",
+        }
+        .into(),
+        hk_btn_fill_defaults: match lang {
+            Language::De => "Standard-Vorschläge ausfüllen",
+            Language::Fr => "Remplir les raccourcis par défaut",
+            Language::En => "Fill Suggested Defaults",
+        }
+        .into(),
+        hk_open_hotkeys_btn: match lang {
+            Language::De => "Hotkeys konfigurieren →",
+            Language::Fr => "Configurer les raccourcis →",
+            Language::En => "Configure Hotkeys →",
+        }
+        .into(),
+        hk_sec_overlay: "In-Game Overlay".into(),
+        hk_sec_windows: match lang {
+            Language::De => "Fenster & Direktzugriff",
+            Language::Fr => "Fenêtres & Accès direct",
+            Language::En => "Windows & Quick Access",
+        }
+        .into(),
+        hk_sec_actions: match lang {
+            Language::De => "Aktionen",
+            Language::Fr => "Actions",
+            Language::En => "Actions",
+        }
+        .into(),
+        hk_overlay_visible_label: match lang {
+            Language::De => "Overlay ein-/ausblenden",
+            Language::Fr => "Afficher/masquer l'overlay",
+            Language::En => "Toggle Overlay Visibility",
+        }
+        .into(),
+        hk_overlay_visible_desc: match lang {
+            Language::De => "Startet oder schließt das EAC-sichere Overlay-Fenster.",
+            Language::Fr => "Ouvre ou ferme la fenêtre d'overlay compatible EAC.",
+            Language::En => "Opens or closes the EAC-safe overlay window.",
+        }
+        .into(),
+        hk_overlay_interactive_label: match lang {
+            Language::De => "Overlay Interaktiv-Modus",
+            Language::Fr => "Mode interactif de l'overlay",
+            Language::En => "Toggle Overlay Interactive Mode",
+        }
+        .into(),
+        hk_overlay_interactive_desc: match lang {
+            Language::De => "Schaltet zwischen Durchklicken und bedienbarem Overlay um.",
+            Language::Fr => "Bascule entre le mode transparent aux clics et le mode cliquable.",
+        Language::En => "Switches between click-through and interactive overlay modes.",
+        }
+        .into(),
+        hk_open_dashboard_label: match lang {
+            Language::De => "Dashboard öffnen",
+            Language::Fr => "Ouvrir le tableau de bord",
+            Language::En => "Open Dashboard",
+        }
+        .into(),
+        hk_open_dashboard_desc: match lang {
+            Language::De => "Bringt das Hauptfenster auf dem Tab Dashboard nach vorn (oder blendet es wieder aus).",
+            Language::Fr => "Affiche la fenêtre principale sur l'onglet Tableau de bord (ou la masque).",
+            Language::En => "Brings the main window to front on Dashboard (or hides it if already focused).",
+        }
+        .into(),
+        hk_open_blueprints_label: match lang {
+            Language::De => "Blueprints öffnen",
+            Language::Fr => "Ouvrir les plans (BP)",
+            Language::En => "Open Blueprints",
+        }
+        .into(),
+        hk_open_blueprints_desc: match lang {
+            Language::De => "Öffnet direkt den Blueprint-Bereich im Hauptfenster.",
+            Language::Fr => "Ouvre directement la section Plans dans la fenêtre principale.",
+            Language::En => "Directly opens the Blueprints tab in the main window.",
+        }
+        .into(),
+        hk_open_ledger_label: match lang {
+            Language::De => "Bilanz öffnen",
+            Language::Fr => "Ouvrir le bilan",
+            Language::En => "Open Ledger",
+        }
+        .into(),
+        hk_open_ledger_desc: match lang {
+            Language::De => "Öffnet direkt die aUEC-Bilanz im Hauptfenster.",
+            Language::Fr => "Ouvre directement le bilan aUEC dans la fenêtre principale.",
+            Language::En => "Directly opens the aUEC Ledger tab in the main window.",
+        }
+        .into(),
+        hk_open_groups_label: match lang {
+            Language::De => "Gruppen & Freunde öffnen",
+            Language::Fr => "Ouvrir Groupes & Amis",
+            Language::En => "Open Groups & Friends",
+        }
+        .into(),
+        hk_open_groups_desc: match lang {
+            Language::De => "Öffnet direkt den Gruppen-/Sync-Tab im Hauptfenster.",
+            Language::Fr => "Ouvre directement l'onglet Groupes / Synchro dans la fenêtre principale.",
+            Language::En => "Directly opens the Groups / Sync tab in the main window.",
+        }
+        .into(),
+        hk_open_settings_label: match lang {
+            Language::De => "Einstellungen öffnen",
+            Language::Fr => "Ouvrir les paramètres",
+            Language::En => "Open Settings",
+        }
+        .into(),
+        hk_open_settings_desc: match lang {
+            Language::De => "Öffnet das Einstellungsfenster oder holt es in den Vordergrund.",
+            Language::Fr => "Ouvre la fenêtre des paramètres ou la met au premier plan.",
+            Language::En => "Opens the Settings window or brings it to the front.",
+        }
+        .into(),
+        hk_toggle_pause_label: match lang {
+            Language::De => "Discord Presence pausieren / fortsetzen",
+            Language::Fr => "Mettre en pause / reprendre Discord",
+            Language::En => "Pause / Resume Discord Presence",
+        }
+        .into(),
+        hk_toggle_pause_desc: match lang {
+            Language::De => "Pausiert oder reaktiviert die Rich-Presence-Übertragung an Discord.",
+            Language::Fr => "Met en pause ou reprend la mise à jour Rich Presence sur Discord.",
+            Language::En => "Pauses or resumes Discord Rich Presence updates.",
         }
         .into(),
         sync_title: match lang {
@@ -2799,6 +2968,12 @@ fn populate_sync_tab(win: &SettingsWindow, st: &SettingsState) {
     win.set_overlay_show_pings(st.config.overlay.show_pings);
     win.set_overlay_show_sos(st.config.overlay.show_sos);
     win.set_overlay_show_shard(st.config.overlay.show_shard_warning);
+    win.set_hk_open_dashboard(st.config.hotkeys.open_dashboard.as_str().into());
+    win.set_hk_open_blueprints(st.config.hotkeys.open_blueprints.as_str().into());
+    win.set_hk_open_ledger(st.config.hotkeys.open_ledger.as_str().into());
+    win.set_hk_open_groups(st.config.hotkeys.open_groups.as_str().into());
+    win.set_hk_open_settings(st.config.hotkeys.open_settings.as_str().into());
+    win.set_hk_toggle_pause(st.config.hotkeys.toggle_presence_pause.as_str().into());
 }
 
 /// Öffnet das Einstellungsfenster direkt auf einem bestimmten Tab.
@@ -3488,11 +3663,167 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
     }
     {
         let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        win.on_hk_toggle_record(move |slot| {
+            let mut st = st_rc.borrow_mut();
+            if st.recording_hotkey_slot == Some(slot) {
+                st.recording_hotkey_slot = None;
+                crate::config::set_hotkey_recording_active(false);
+                if let Some(w) = weak.upgrade() {
+                    w.set_hk_recording_slot(-1);
+                }
+            } else {
+                st.recording_hotkey_slot = Some(slot);
+                st.recording_started_ms = current_unix_ms();
+                crate::config::set_hotkey_recording_active(true);
+                if let Some(w) = weak.upgrade() {
+                    w.set_hk_recording_slot(slot);
+                }
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        win.on_hk_clear(move |slot| {
+            let mut st = st_rc.borrow_mut();
+            if st.recording_hotkey_slot == Some(slot) {
+                st.recording_hotkey_slot = None;
+                crate::config::set_hotkey_recording_active(false);
+                if let Some(w) = weak.upgrade() {
+                    w.set_hk_recording_slot(-1);
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                set_hotkey_slot_value(&w, slot, "");
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_hk_fill_defaults(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let defaults: [(i32, &str); 8] = [
+                (0, "Alt+Shift+H"),
+                (1, "Alt+Shift+O"),
+                (2, "Alt+Shift+D"),
+                (3, "Alt+Shift+B"),
+                (4, "Alt+Shift+L"),
+                (5, "Alt+Shift+G"),
+                (6, "Alt+Shift+S"),
+                (7, "Alt+Shift+P"),
+            ];
+            for (slot, val) in defaults {
+                if get_hotkey_slot_value(&w, slot).trim().is_empty() {
+                    set_hotkey_slot_value(&w, slot, val);
+                }
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_save_clicked(move || {
             let mut st = st_rc.borrow_mut();
             if let Some(w) = weak.upgrade() {
+                let lang = st.active_language();
+
+                // Validate all 8 hotkey fields before saving
+                let slot_labels: [&str; 8] = match lang {
+                    Language::De => [
+                        "Overlay ein-/ausblenden",
+                        "Overlay Interaktiv-Modus",
+                        "Dashboard öffnen",
+                        "Blueprints öffnen",
+                        "Bilanz öffnen",
+                        "Gruppen & Freunde öffnen",
+                        "Einstellungen öffnen",
+                        "Discord Presence pausieren / fortsetzen",
+                    ],
+                    Language::Fr => [
+                        "Afficher/masquer l'overlay",
+                        "Mode interactif de l'overlay",
+                        "Ouvrir le tableau de bord",
+                        "Ouvrir les plans (BP)",
+                        "Ouvrir le bilan",
+                        "Ouvrir Groupes & Amis",
+                        "Ouvrir les paramètres",
+                        "Mettre en pause / reprendre Discord",
+                    ],
+                    Language::En => [
+                        "Toggle Overlay Visibility",
+                        "Toggle Overlay Interactive Mode",
+                        "Open Dashboard",
+                        "Open Blueprints",
+                        "Open Ledger",
+                        "Open Groups & Friends",
+                        "Open Settings",
+                        "Pause / Resume Discord Presence",
+                    ],
+                };
+                let hk_values: [String; 8] = [
+                    w.get_overlay_hotkey_visible().trim().to_string(),
+                    w.get_overlay_hotkey_interactive().trim().to_string(),
+                    w.get_hk_open_dashboard().trim().to_string(),
+                    w.get_hk_open_blueprints().trim().to_string(),
+                    w.get_hk_open_ledger().trim().to_string(),
+                    w.get_hk_open_groups().trim().to_string(),
+                    w.get_hk_open_settings().trim().to_string(),
+                    w.get_hk_toggle_pause().trim().to_string(),
+                ];
+
+                for (idx, val) in hk_values.iter().enumerate() {
+                    if let Err(err) = crate::hotkeys::validate_hotkey_spec(val) {
+                        let msg = match (err, lang) {
+                            (crate::hotkeys::HotkeyValidationError::InvalidFormat, Language::De) => {
+                                format!("Ungültiges Hotkey-Format bei «{}»: {val}", slot_labels[idx])
+                            }
+                            (crate::hotkeys::HotkeyValidationError::InvalidFormat, Language::Fr) => {
+                                format!("Format de raccourci invalide pour «{}» : {val}", slot_labels[idx])
+                            }
+                            (crate::hotkeys::HotkeyValidationError::InvalidFormat, Language::En) => {
+                                format!("Invalid hotkey format for «{}»: {val}", slot_labels[idx])
+                            }
+                            (crate::hotkeys::HotkeyValidationError::NeedsModifier, Language::De) => {
+                                format!("Hotkey «{}» benötigt Strg, Alt, Shift oder Win (oder F1–F24).", slot_labels[idx])
+                            }
+                            (crate::hotkeys::HotkeyValidationError::NeedsModifier, Language::Fr) => {
+                                format!("Le raccourci «{}» nécessite Ctrl, Alt, Maj ou Win (ou F1–F24).", slot_labels[idx])
+                            }
+                            (crate::hotkeys::HotkeyValidationError::NeedsModifier, Language::En) => {
+                                format!("Hotkey «{}» requires Ctrl, Alt, Shift, or Win (or F1–F24).", slot_labels[idx])
+                            }
+                        };
+                        st.status_msg = None;
+                        st.error_msg = Some(msg);
+                        sync_settings_ui(&w, &st, &icons_rc);
+                        return;
+                    }
+                }
+
+                let hk_refs: Vec<&str> = hk_values.iter().map(String::as_str).collect();
+                if let Some((a, b)) = crate::hotkeys::check_duplicate_hotkeys(&hk_refs) {
+                    let msg = match lang {
+                        Language::De => format!(
+                            "Doppelter Hotkey: «{}» und «{}» verwenden dieselbe Kombination.",
+                            slot_labels[a], slot_labels[b]
+                        ),
+                        Language::Fr => format!(
+                            "Raccourci en double : «{}» et «{}» utilisent la même combinaison.",
+                            slot_labels[a], slot_labels[b]
+                        ),
+                        Language::En => format!(
+                            "Duplicate hotkey: «{}» and «{}» use the same combination.",
+                            slot_labels[a], slot_labels[b]
+                        ),
+                    };
+                    st.status_msg = None;
+                    st.error_msg = Some(msg);
+                    sync_settings_ui(&w, &st, &icons_rc);
+                    return;
+                }
+
                 // Capture Tab 8 Sync & Overlay fields before saving
                 st.config.sync.enabled = w.get_sync_enabled();
                 st.config.sync.webapp_url = w.get_sync_webapp_url().trim().to_string();
@@ -3516,14 +3847,14 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                 if let Ok(pct) = w.get_overlay_opacity_text().trim().parse::<f32>() {
                     st.config.overlay.opacity = (pct / 100.0).clamp(0.35, 1.0);
                 }
-                let hk_vis = w.get_overlay_hotkey_visible().trim().to_string();
-                if !hk_vis.is_empty() {
-                    st.config.overlay.hotkey_toggle_visible = hk_vis;
-                }
-                let hk_int = w.get_overlay_hotkey_interactive().trim().to_string();
-                if !hk_int.is_empty() {
-                    st.config.overlay.hotkey_toggle_interactive = hk_int;
-                }
+                st.config.overlay.hotkey_toggle_visible = hk_values[0].clone();
+                st.config.overlay.hotkey_toggle_interactive = hk_values[1].clone();
+                st.config.hotkeys.open_dashboard = hk_values[2].clone();
+                st.config.hotkeys.open_blueprints = hk_values[3].clone();
+                st.config.hotkeys.open_ledger = hk_values[4].clone();
+                st.config.hotkeys.open_groups = hk_values[5].clone();
+                st.config.hotkeys.open_settings = hk_values[6].clone();
+                st.config.hotkeys.toggle_presence_pause = hk_values[7].clone();
                 st.config.overlay.show_ships = w.get_overlay_show_ships();
                 st.config.overlay.show_contracts = w.get_overlay_show_contracts();
                 st.config.overlay.show_pings = w.get_overlay_show_pings();
@@ -3594,10 +3925,77 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         });
     }
 
+    // Fast 40ms timer for live hotkey capture & focus-to-front requests
+    let hotkey_timer = Timer::default();
+    {
+        let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        hotkey_timer.start(SlintTimerMode::Repeated, Duration::from_millis(40), move || {
+            let Some(w) = weak.upgrade() else { return };
+            if crate::config::take_settings_focus_request() {
+                if let Some(hwnd) = crate::overlay_win32::find_current_process_hwnd() {
+                    crate::overlay_win32::bring_hwnd_to_front(hwnd);
+                }
+            }
+            let (slot, started_ms) = {
+                let st = st_rc.borrow();
+                (st.recording_hotkey_slot, st.recording_started_ms)
+            };
+            let Some(slot) = slot else { return };
+            if current_unix_ms().saturating_sub(started_ms) < 180 {
+                return;
+            }
+            match crate::hotkeys::poll_captured_hotkey() {
+                crate::hotkeys::CaptureResult::Captured(spec) => {
+                    set_hotkey_slot_value(&w, slot, &spec);
+                    st_rc.borrow_mut().recording_hotkey_slot = None;
+                    crate::config::set_hotkey_recording_active(false);
+                    w.set_hk_recording_slot(-1);
+                }
+                crate::hotkeys::CaptureResult::Cancelled => {
+                    st_rc.borrow_mut().recording_hotkey_slot = None;
+                    crate::config::set_hotkey_recording_active(false);
+                    w.set_hk_recording_slot(-1);
+                }
+                crate::hotkeys::CaptureResult::None => {}
+            }
+        });
+    }
+
     let _ = win.run();
+    crate::config::set_hotkey_recording_active(false);
+    drop(hotkey_timer);
     drop(timer);
     let saved = state.borrow().saved;
     saved
+}
+
+fn get_hotkey_slot_value(win: &SettingsWindow, slot: i32) -> String {
+    match slot {
+        0 => win.get_overlay_hotkey_visible().to_string(),
+        1 => win.get_overlay_hotkey_interactive().to_string(),
+        2 => win.get_hk_open_dashboard().to_string(),
+        3 => win.get_hk_open_blueprints().to_string(),
+        4 => win.get_hk_open_ledger().to_string(),
+        5 => win.get_hk_open_groups().to_string(),
+        6 => win.get_hk_open_settings().to_string(),
+        7 => win.get_hk_toggle_pause().to_string(),
+        _ => String::new(),
+    }
+}
+
+fn set_hotkey_slot_value(win: &SettingsWindow, slot: i32, val: &str) {
+    match slot {
+        0 => win.set_overlay_hotkey_visible(val.into()),
+        1 => win.set_overlay_hotkey_interactive(val.into()),
+        2 => win.set_hk_open_dashboard(val.into()),
+        3 => win.set_hk_open_blueprints(val.into()),
+        4 => win.set_hk_open_ledger(val.into()),
+        5 => win.set_hk_open_groups(val.into()),
+        6 => win.set_hk_open_settings(val.into()),
+        7 => win.set_hk_toggle_pause(val.into()),
+        _ => {}
+    }
 }
 
 /// Öffnet den integrierten 3-Schritt-Onboarding-Assistenten. Gibt `true` zurück, wenn abgeschlossen.

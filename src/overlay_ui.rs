@@ -3,7 +3,7 @@ use crate::config::{
     take_overlay_close_request, Config,
 };
 use crate::ipc::IpcClient;
-use crate::overlay_win32::{self, HotkeyAction};
+use crate::overlay_win32;
 use crate::settings_ui::{
     OverlayContractItem, OverlayCrewRow, OverlayGroupOption, OverlayPingItem, OverlayShipCard,
     OverlaySosItem, OverlayWindow,
@@ -14,10 +14,8 @@ use slint::{
     WindowPosition,
 };
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn build_overlay_ships(state: &SyncUiState) -> Vec<OverlayShipCard> {
@@ -248,16 +246,6 @@ pub fn run_overlay_window() {
         PhysicalPosition::new(cfg.overlay.pos_x, cfg.overlay.pos_y),
     ));
 
-    let hotkey_queue = Arc::new(Mutex::new(VecDeque::<HotkeyAction>::new()));
-    let hotkey_stop = Arc::new(AtomicBool::new(false));
-    #[cfg(windows)]
-    overlay_win32::spawn_hotkey_listener(
-        cfg.overlay.hotkey_toggle_visible.clone(),
-        cfg.overlay.hotkey_toggle_interactive.clone(),
-        Arc::clone(&hotkey_queue),
-        Arc::clone(&hotkey_stop),
-    );
-
     // Callbacks
     {
         let weak = win.as_weak();
@@ -404,10 +392,8 @@ pub fn run_overlay_window() {
     let timer = Timer::default();
     {
         let weak = win.as_weak();
-        let vis = Rc::clone(&visible);
         let inter = Rc::clone(&interactive);
         let op = Rc::clone(&opacity);
-        let hq = Arc::clone(&hotkey_queue);
         let ipc_c = ipc.clone();
 
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(120), move || {
@@ -422,44 +408,13 @@ pub fn run_overlay_window() {
                 return;
             }
 
-            // Process global hotkeys
-            let actions: Vec<HotkeyAction> = hq
-                .lock()
-                .ok()
-                .map(|mut q| q.drain(..).collect())
-                .unwrap_or_default();
-            for act in actions {
-                match act {
-                    HotkeyAction::ToggleVisible => {
-                        let next = !*vis.borrow();
-                        *vis.borrow_mut() = next;
-                        if next {
-                            let _ = w.show();
-                            #[cfg(windows)]
-                            if let Some(hwnd) =
-                                overlay_win32::find_hwnd_by_title("CitizenLink Overlay")
-                            {
-                                overlay_win32::apply_overlay_styles(
-                                    hwnd,
-                                    !*inter.borrow(),
-                                    *op.borrow(),
-                                );
-                            }
-                        } else {
-                            let _ = w.hide();
-                        }
-                    }
-                    HotkeyAction::ToggleInteractive => {
-                        let next = !*inter.borrow();
-                        *inter.borrow_mut() = next;
-                        w.set_interactive_mode(next);
-                        #[cfg(windows)]
-                        if let Some(hwnd) =
-                            overlay_win32::find_hwnd_by_title("CitizenLink Overlay")
-                        {
-                            overlay_win32::apply_overlay_styles(hwnd, !next, *op.borrow());
-                        }
-                    }
+            if crate::config::take_overlay_toggle_interactive_request() {
+                let next = !*inter.borrow();
+                *inter.borrow_mut() = next;
+                w.set_interactive_mode(next);
+                #[cfg(windows)]
+                if let Some(hwnd) = overlay_win32::find_hwnd_by_title("CitizenLink Overlay") {
+                    overlay_win32::apply_overlay_styles(hwnd, !next, *op.borrow());
                 }
             }
 
@@ -595,7 +550,6 @@ pub fn run_overlay_window() {
     }
 
     let _ = win.run();
-    hotkey_stop.store(true, Ordering::SeqCst);
     drop(timer);
     // Avoid unused warning for cfg
     cfg.overlay.enabled = true;

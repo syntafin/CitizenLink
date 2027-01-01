@@ -203,6 +203,69 @@ component BlockSlotList inherits Rectangle {
     }
 }
 
+component HotkeyRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> description;
+    in-out property <string> value;
+    in property <string> placeholder: "Alt+Shift+...";
+    in property <bool> is-recording: false;
+    in property <string> btn-record;
+    in property <string> btn-recording;
+    in property <string> btn-clear;
+
+    callback toggle-record();
+    callback clear();
+
+    spacing: 6px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.label;
+                font-size: 13px;
+                font-weight: 500;
+                color: Theme.text-primary;
+            }
+            if root.description != "" : Text {
+                text: root.description;
+                font-size: 11px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+
+            LineEdit {
+                width: 155px;
+                height: 30px;
+                text <=> root.value;
+                placeholder-text: root.placeholder;
+            }
+            Button {
+                text: root.is-recording ? root.btn-recording : root.btn-record;
+                primary: root.is-recording;
+                height: 30px;
+                clicked => { root.toggle-record(); }
+            }
+            Button {
+                text: root.btn-clear;
+                height: 30px;
+                clicked => { root.clear(); }
+            }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     title: root.tr.window-title;
     icon: @image-url("../images/app_icon.png");
@@ -213,7 +276,7 @@ export component SettingsWindow inherits Window {
     min-height: 560px;
 
     in property <UiTexts> tr;
-    in-out property <int> active-tab: 3; // 3=General, 0=Layout, 1=Telemetry, 6=Widgets, 2=Privacy, 4=Alerts, 5=Blueprints, 8=Sync, 7=About/Updates
+    in-out property <int> active-tab: 3; // 3=General, 0=Layout, 1=Telemetry, 6=Widgets, 2=Privacy, 4=Alerts, 5=Blueprints, 8=Sync, 9=Hotkeys, 7=About/Updates
     in property <string> error-message;
     in property <string> status-message;
     in property <string> app-version;
@@ -455,6 +518,19 @@ export component SettingsWindow inherits Window {
     callback sync-test-connection();
     callback sync-toggle-overlay();
 
+    // Hotkeys properties (tab 9)
+    in-out property <string> hk-open-dashboard;
+    in-out property <string> hk-open-blueprints;
+    in-out property <string> hk-open-ledger;
+    in-out property <string> hk-open-groups;
+    in-out property <string> hk-open-settings;
+    in-out property <string> hk-toggle-pause;
+    in property <int> hk-recording-slot: -1;
+
+    callback hk-toggle-record(int);
+    callback hk-clear(int);
+    callback hk-fill-defaults();
+
     callback reset-defaults();
     callback cancel-clicked();
     callback save-clicked();
@@ -550,6 +626,11 @@ export component SettingsWindow inherits Window {
                         label: root.tr.nav-sync;
                         active: root.active-tab == 8;
                         clicked => { root.active-tab = 8; }
+                    }
+                    NavItem {
+                        label: root.tr.nav-hotkeys;
+                        active: root.active-tab == 9;
+                        clicked => { root.active-tab = 9; }
                     }
                     NavItem {
                         label: root.tr.nav-about;
@@ -1252,24 +1333,38 @@ export component SettingsWindow inherits Window {
                             SettingToggleRow { label: root.tr.overlay-auto-show-label; checked <=> root.overlay-auto-show; }
 
                             HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 12px;
+                                alignment: space-between;
+
                                 VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 4px;
-                                    Text { text: root.tr.overlay-hotkey-visible-label; font-size: 12px; color: Theme.text-secondary; }
-                                    LineEdit { text <=> root.overlay-hotkey-visible; }
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 4px;
-                                    Text { text: root.tr.overlay-hotkey-interactive-label; font-size: 12px; color: Theme.text-secondary; }
-                                    LineEdit { text <=> root.overlay-hotkey-interactive; }
-                                }
-                                VerticalLayout {
-                                    width: 90px;
+                                    width: 110px;
                                     spacing: 4px;
                                     Text { text: root.tr.overlay-opacity-label; font-size: 12px; color: Theme.text-secondary; }
                                     LineEdit { text <=> root.overlay-opacity-text; }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: end;
+                                    spacing: 4px;
+                                    Text {
+                                        text: root.tr.overlay-hotkey-visible-label + ": "
+                                            + (root.overlay-hotkey-visible != "" ? root.overlay-hotkey-visible : "—")
+                                            + "  ·  "
+                                            + root.tr.overlay-hotkey-interactive-label + ": "
+                                            + (root.overlay-hotkey-interactive != "" ? root.overlay-hotkey-interactive : "—");
+                                        font-size: 11px;
+                                        color: Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Button {
+                                            text: root.tr.hk-open-hotkeys-btn;
+                                            height: 28px;
+                                            clicked => { root.active-tab = 9; }
+                                        }
+                                    }
                                 }
                             }
 
@@ -1278,6 +1373,164 @@ export component SettingsWindow inherits Window {
                             SettingToggleRow { label: root.tr.overlay-show-sos; checked <=> root.overlay-show-sos; }
                             SettingToggleRow { label: root.tr.overlay-show-shard; checked <=> root.overlay-show-shard; }
                             SettingToggleRow { label: root.tr.overlay-show-pings; checked <=> root.overlay-show-pings; }
+                        }
+                    }
+
+                    // TAB 9: Globale Hotkeys
+                    if root.active-tab == 9 : VerticalLayout {
+                        spacing: 16px;
+
+                        Card {
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    SectionTitle { text: root.tr.hk-title; }
+                                    MutedText { text: root.tr.hk-desc; }
+                                }
+
+                                Button {
+                                    text: root.tr.hk-btn-fill-defaults;
+                                    height: 30px;
+                                    clicked => { root.hk-fill-defaults(); }
+                                }
+                            }
+
+                            Text {
+                                text: root.tr.hk-hint;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Card {
+                            SectionTitle { text: root.tr.hk-sec-overlay; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-overlay-visible-label;
+                                description: root.tr.hk-overlay-visible-desc;
+                                value <=> root.overlay-hotkey-visible;
+                                placeholder: "Alt+Shift+H";
+                                is-recording: root.hk-recording-slot == 0;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(0); }
+                                clear => { root.hk-clear(0); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-overlay-interactive-label;
+                                description: root.tr.hk-overlay-interactive-desc;
+                                value <=> root.overlay-hotkey-interactive;
+                                placeholder: "Alt+Shift+O";
+                                is-recording: root.hk-recording-slot == 1;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(1); }
+                                clear => { root.hk-clear(1); }
+                            }
+                        }
+
+                        Card {
+                            SectionTitle { text: root.tr.hk-sec-windows; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-open-dashboard-label;
+                                description: root.tr.hk-open-dashboard-desc;
+                                value <=> root.hk-open-dashboard;
+                                placeholder: "Alt+Shift+D";
+                                is-recording: root.hk-recording-slot == 2;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(2); }
+                                clear => { root.hk-clear(2); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-open-blueprints-label;
+                                description: root.tr.hk-open-blueprints-desc;
+                                value <=> root.hk-open-blueprints;
+                                placeholder: "Alt+Shift+B";
+                                is-recording: root.hk-recording-slot == 3;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(3); }
+                                clear => { root.hk-clear(3); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-open-ledger-label;
+                                description: root.tr.hk-open-ledger-desc;
+                                value <=> root.hk-open-ledger;
+                                placeholder: "Alt+Shift+L";
+                                is-recording: root.hk-recording-slot == 4;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(4); }
+                                clear => { root.hk-clear(4); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-open-groups-label;
+                                description: root.tr.hk-open-groups-desc;
+                                value <=> root.hk-open-groups;
+                                placeholder: "Alt+Shift+G";
+                                is-recording: root.hk-recording-slot == 5;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(5); }
+                                clear => { root.hk-clear(5); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-open-settings-label;
+                                description: root.tr.hk-open-settings-desc;
+                                value <=> root.hk-open-settings;
+                                placeholder: "Alt+Shift+S";
+                                is-recording: root.hk-recording-slot == 6;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(6); }
+                                clear => { root.hk-clear(6); }
+                            }
+                        }
+
+                        Card {
+                            SectionTitle { text: root.tr.hk-sec-actions; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-toggle-pause-label;
+                                description: root.tr.hk-toggle-pause-desc;
+                                value <=> root.hk-toggle-pause;
+                                placeholder: "Alt+Shift+P";
+                                is-recording: root.hk-recording-slot == 7;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(7); }
+                                clear => { root.hk-clear(7); }
+                            }
                         }
                     }
 

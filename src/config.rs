@@ -204,6 +204,26 @@ pub struct Config {
     // EAC-sicheres 2-Modi In-Game-Overlay
     #[serde(default)]
     pub overlay: OverlayConfig,
+
+    // Globale Hotkeys für Fenster & Aktionen
+    #[serde(default)]
+    pub hotkeys: HotkeysConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct HotkeysConfig {
+    #[serde(default)]
+    pub open_dashboard: String,
+    #[serde(default)]
+    pub open_blueprints: String,
+    #[serde(default)]
+    pub open_ledger: String,
+    #[serde(default)]
+    pub open_groups: String,
+    #[serde(default)]
+    pub open_settings: String,
+    #[serde(default)]
+    pub toggle_presence_pause: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -420,6 +440,7 @@ impl Default for Config {
             widgets: WidgetsConfig::default(),
             sync: CitizenLinkSyncConfig::default(),
             overlay: OverlayConfig::default(),
+            hotkeys: HotkeysConfig::default(),
         }
     }
 }
@@ -567,6 +588,51 @@ pub fn request_overlay_toggle() {
 
 pub fn take_overlay_toggle_request() -> bool {
     take_flag_file("overlay_toggle.req")
+}
+
+pub fn request_overlay_toggle_interactive() {
+    write_flag_file("overlay_interactive.req");
+}
+
+pub fn take_overlay_toggle_interactive_request() -> bool {
+    take_flag_file("overlay_interactive.req")
+}
+
+pub fn request_main_window_tab(tab: i32) {
+    let path = appdata_flag_path("open_main_tab.req");
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let _ = fs::write(path, tab.to_string());
+}
+
+pub fn take_main_window_tab_request() -> Option<i32> {
+    let path = appdata_flag_path("open_main_tab.req");
+    let raw = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    raw.trim().parse::<i32>().ok()
+}
+
+pub fn request_settings_focus() {
+    write_flag_file("focus_settings.req");
+}
+
+pub fn take_settings_focus_request() -> bool {
+    take_flag_file("focus_settings.req")
+}
+
+pub fn set_hotkey_recording_active(active: bool) {
+    if active {
+        write_flag_file("hotkey_recording.flag");
+    } else {
+        let _ = take_flag_file("hotkey_recording.flag");
+    }
+}
+
+pub fn is_hotkey_recording_active() -> bool {
+    appdata_flag_path("hotkey_recording.flag").exists()
 }
 
 pub fn clear_main_window_close_request() {
@@ -811,6 +877,7 @@ mod tests {
             widgets: WidgetsConfig::default(),
             sync: CitizenLinkSyncConfig::default(),
             overlay: OverlayConfig::default(),
+            hotkeys: HotkeysConfig::default(),
         };
         cfg.layout.mark_custom();
 

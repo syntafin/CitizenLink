@@ -2116,7 +2116,7 @@ pub fn run_main_window(initial_tab: i32) {
     let Ok(win) = MainWindow::new() else {
         return;
     };
-    win.set_active_tab(initial_tab.clamp(0, 2));
+    win.set_active_tab(initial_tab.clamp(0, 3));
 
     let icons = Rc::new(IconCache::load());
     let models = Rc::new(MainUiModels::new(&win));
@@ -2615,7 +2615,7 @@ pub fn run_main_window(initial_tab: i32) {
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         let ipc_c = ipc_client.clone();
-        timer.start(SlintTimerMode::Repeated, Duration::from_millis(400), move || {
+        timer.start(SlintTimerMode::Repeated, Duration::from_millis(150), move || {
             if take_main_window_close_request()
                 || is_shutdown_all_requested_since(process_started_ms)
             {
@@ -2625,12 +2625,27 @@ pub fn run_main_window(initial_tab: i32) {
                 return;
             }
             if let Some(w) = weak.upgrade() {
+                if let Some(target_tab) = crate::config::take_main_window_tab_request() {
+                    let target_tab = target_tab.clamp(0, 3);
+                    if let Some(hwnd) = crate::overlay_win32::find_current_process_hwnd() {
+                        if w.get_active_tab() == target_tab
+                            && crate::overlay_win32::is_hwnd_foreground(hwnd)
+                        {
+                            let _ = w.hide();
+                            return;
+                        }
+                        w.set_active_tab(target_tab);
+                        crate::overlay_win32::bring_hwnd_to_front(hwnd);
+                    } else {
+                        w.set_active_tab(target_tab);
+                    }
+                }
                 let mut st = st_rc.borrow_mut();
                 st.tick = st.tick.wrapping_add(1);
-                if st.tick % 3 == 0 {
+                if st.tick % 8 == 0 {
                     st.reload_if_config_changed();
                 }
-                if st.tick % 5 == 0 {
+                if st.tick % 13 == 0 {
                     st.poll_log();
                     st.bp_history = BlueprintHistoryStore::load_default().entries().to_vec();
                     st.active_proc = find_star_citizen_process();

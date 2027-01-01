@@ -8,6 +8,7 @@ mod discord;
 mod downed_ui;
 mod economy;
 mod economy_chart;
+mod hotkeys;
 mod i18n;
 mod ipc;
 mod layout;
@@ -338,6 +339,7 @@ struct TrayApp {
     overlay_open: Arc<AtomicBool>,
     settings_open: Arc<AtomicBool>,
     downed_alert_open: Arc<AtomicBool>,
+    hotkeys: hotkeys::GlobalHotkeyManager,
     open_app_on_start: bool,
     proxy: winit::event_loop::EventLoopProxy<AppEvent>,
     lang: Language,
@@ -349,6 +351,7 @@ enum AppEvent {
     ToggleMainWindow,
     ToggleOverlay,
     EnsureOverlayOpen,
+    GlobalHotkey(hotkeys::GlobalHotkeyAction),
     MainWindowClosed,
     PresenceActiveChanged(bool),
     SettingsSaved,
@@ -403,6 +406,10 @@ impl TrayApp {
             .expect("Tray-Icon konnte nicht erstellt werden");
 
         let worker = spawn_worker(proxy.clone());
+        let hk_proxy = proxy.clone();
+        let hotkeys = hotkeys::GlobalHotkeyManager::start(initial_config, move |action| {
+            let _ = hk_proxy.send_event(AppEvent::GlobalHotkey(action));
+        });
 
         Self {
             _tray: Some(tray),
@@ -418,6 +425,7 @@ impl TrayApp {
             overlay_open: Arc::new(AtomicBool::new(false)),
             settings_open: Arc::new(AtomicBool::new(false)),
             downed_alert_open: Arc::new(AtomicBool::new(false)),
+            hotkeys,
             open_app_on_start,
             proxy,
             lang,
@@ -448,6 +456,7 @@ impl TrayApp {
             if is_active { tr.tray_active } else { tr.tray_paused }
         ));
         self.sync_show_hide_label();
+        self.hotkeys.reload(&cfg);
         self.settings_item.set_text(tr.tray_settings);
         self.update_item.set_text(tr.tray_check_updates);
         self.quit_item.set_text(tr.tray_quit);
@@ -469,6 +478,40 @@ impl TrayApp {
         thread::spawn(move || {
             if let Ok(exe) = env::current_exe() {
                 if let Ok(mut child) = Command::new(exe).arg("--app").spawn() {
+                    let _ = child.wait();
+                }
+            }
+            main_window_open.store(false, Ordering::SeqCst);
+            let _ = proxy.send_event(AppEvent::MainWindowClosed);
+        });
+    }
+
+    fn open_or_focus_main_window(&self, tab: i32) {
+        overlay_win32::allow_any_foreground_window();
+        let clamped_tab = tab.clamp(0, 3);
+        if self.main_window_open.load(Ordering::SeqCst) {
+            config::request_main_window_tab(clamped_tab);
+            return;
+        }
+        if self.main_window_open.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        config::clear_main_window_close_request();
+        let _ = config::take_main_window_tab_request();
+        self.sync_show_hide_label();
+
+        let arg = match clamped_tab {
+            1 => "--blueprints",
+            2 => "--ledger",
+            3 => "--groups",
+            _ => "--app",
+        };
+
+        let main_window_open = Arc::clone(&self.main_window_open);
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            if let Ok(exe) = env::current_exe() {
+                if let Ok(mut child) = Command::new(exe).arg(arg).spawn() {
                     let _ = child.wait();
                 }
             }
@@ -502,7 +545,9 @@ impl TrayApp {
     }
 
     fn spawn_settings_window(&self, arg: &'static str) {
+        overlay_win32::allow_any_foreground_window();
         if self.settings_open.swap(true, Ordering::SeqCst) {
+            config::request_settings_focus();
             return;
         }
         let settings_open = Arc::clone(&self.settings_open);
@@ -546,6 +591,30 @@ impl ApplicationHandler<AppEvent> for TrayApp {
             }
             AppEvent::EnsureOverlayOpen => {
                 self.ensure_overlay_open();
+                return;
+            }
+            AppEvent::GlobalHotkey(action) => {
+                match action {
+                    hotkeys::GlobalHotkeyAction::OverlayToggleVisible => {
+                        self.toggle_overlay();
+                    }
+                    hotkeys::GlobalHotkeyAction::OverlayToggleInteractive => {
+                        if !self.overlay_open.load(Ordering::SeqCst) {
+                            self.ensure_overlay_open();
+                        }
+                        config::request_overlay_toggle_interactive();
+                    }
+                    hotkeys::GlobalHotkeyAction::OpenMainTab(tab) => {
+                        self.open_or_focus_main_window(tab);
+                    }
+                    hotkeys::GlobalHotkeyAction::OpenSettings => {
+                        self.spawn_settings_window("--settings");
+                    }
+                    hotkeys::GlobalHotkeyAction::TogglePresencePause => {
+                        config::set_presence_paused(!config::is_presence_paused());
+                        self.refresh_tray_from_config();
+                    }
+                }
                 return;
             }
             AppEvent::MainWindowClosed => {
@@ -599,6 +668,7 @@ impl ApplicationHandler<AppEvent> for TrayApp {
             }
             AppEvent::RestartApp => {
                 let reopen_app = self.main_window_open.load(Ordering::SeqCst);
+                self.hotkeys.shutdown();
                 config::request_main_window_close();
                 config::write_shutdown_all_signal();
                 if let Some(mut worker) = self.worker.take() {
@@ -653,6 +723,7 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                 updating.store(false, Ordering::SeqCst);
             });
         } else if event.id == self.quit_item.id() {
+            self.hotkeys.shutdown();
             config::request_main_window_close();
             config::write_shutdown_all_signal();
             if let Some(mut worker) = self.worker.take() {
@@ -746,6 +817,10 @@ fn main() {
         main_ui::run_main_window(2);
         return;
     }
+    if args.iter().any(|a| a == "--groups") {
+        main_ui::run_main_window(3);
+        return;
+    }
     if args.iter().any(|a| a == "--onboarding") {
         let saved = settings_ui::run_onboarding_window();
         std::process::exit(if saved { 0 } else { 2 });
@@ -793,6 +868,7 @@ fn main() {
     config::clear_main_window_close_request();
     config::clear_shutdown_all_signal();
     config::clear_app_restart_request();
+    config::set_hotkey_recording_active(false);
 
     let open_app_on_start = args.iter().any(|a| a == "--open-app");
 
