@@ -2645,6 +2645,155 @@ pub fn run_main_window(initial_tab: i32) {
         });
     }
 
+    // Lookup tab (tab 4) callbacks
+    let selected_share_orgs: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_lookup_search(move |query, force_refresh| {
+            let q = query.trim().to_string();
+            if !q.is_empty() {
+                ipc_c.send(crate::sync_protocol::IpcCommand::LookupCitizen {
+                    query: q,
+                    force_refresh,
+                    source: "desktop".to_string(),
+                });
+            }
+        });
+    }
+    {
+        win.on_lookup_open_profile(move |url| {
+            let u = url.trim().to_string();
+            if u.starts_with("https://") || u.starts_with("http://") {
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &u])
+                    .spawn();
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        let share_orgs = Rc::clone(&selected_share_orgs);
+        win.on_lookup_rate(move |score| {
+            if let Some(w) = weak.upgrade() {
+                let cid = w.get_lookup_citizen_ulid().to_string();
+                if cid.is_empty() {
+                    return;
+                }
+                let is_private = w.get_lookup_share_private();
+                let share_friends = !is_private && w.get_lookup_share_friends();
+                let org_ulids: Vec<String> = if is_private {
+                    Vec::new()
+                } else {
+                    share_orgs.borrow().iter().cloned().collect()
+                };
+                ipc_c.send(crate::sync_protocol::IpcCommand::SaveCitizenRating {
+                    citizen_ulid: cid,
+                    score,
+                    share_with_friends: share_friends,
+                    organization_ulids: org_ulids,
+                });
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_delete_rating(move || {
+            if let Some(w) = weak.upgrade() {
+                let cid = w.get_lookup_citizen_ulid().to_string();
+                if !cid.is_empty() {
+                    ipc_c.send(crate::sync_protocol::IpcCommand::DeleteCitizenRating {
+                        citizen_ulid: cid,
+                    });
+                }
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        let share_orgs = Rc::clone(&selected_share_orgs);
+        win.on_lookup_add_note(move |body| {
+            let trimmed = body.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                let cid = w.get_lookup_citizen_ulid().to_string();
+                if cid.is_empty() {
+                    return;
+                }
+                let is_private = w.get_lookup_share_private();
+                let share_friends = !is_private && w.get_lookup_share_friends();
+                let org_ulids: Vec<String> = if is_private {
+                    Vec::new()
+                } else {
+                    share_orgs.borrow().iter().cloned().collect()
+                };
+                ipc_c.send(crate::sync_protocol::IpcCommand::AddCitizenNote {
+                    citizen_ulid: cid,
+                    body: trimmed,
+                    tags: Vec::new(),
+                    share_with_friends: share_friends,
+                    organization_ulids: org_ulids,
+                });
+                w.set_lookup_note_input("".into());
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_lookup_delete_note(move |note_ulid| {
+            if !note_ulid.is_empty() {
+                ipc_c.send(crate::sync_protocol::IpcCommand::DeleteCitizenNote {
+                    note_ulid: note_ulid.to_string(),
+                });
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_report_kos(move || {
+            if let Some(w) = weak.upgrade() {
+                let handle = w.get_lookup_handle().to_string();
+                if !handle.is_empty() {
+                    ipc_c.send(crate::sync_protocol::IpcCommand::ReportKosToGroup {
+                        handle,
+                        reason: w.get_lookup_kos_reason().to_string(),
+                        org_tag: w.get_lookup_kos_org_tag().to_string(),
+                        severity: w.get_lookup_kos_severity().to_string(),
+                    });
+                }
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        win.on_lookup_refresh_watchlist(move || {
+            ipc_c.send(crate::sync_protocol::IpcCommand::RefreshKosWatchlist);
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        let share_orgs = Rc::clone(&selected_share_orgs);
+        win.on_lookup_toggle_share_org(move |ulid| {
+            let key = ulid.to_string();
+            {
+                let mut set = share_orgs.borrow_mut();
+                if !set.remove(&key) {
+                    set.insert(key);
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                let st = ipc_c.latest();
+                apply_lookup_state_to_main_window(&w, &st, &share_orgs.borrow());
+            }
+        });
+    }
+
     let mut last_sync_rev = u64::MAX;
     let timer = Timer::default();
     {
@@ -2653,6 +2802,7 @@ pub fn run_main_window(initial_tab: i32) {
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         let ipc_c = ipc_client.clone();
+        let share_orgs_timer = Rc::clone(&selected_share_orgs);
         timer.start(SlintTimerMode::Repeated, Duration::from_millis(150), move || {
             if take_main_window_close_request()
                 || is_shutdown_all_requested_since(process_started_ms)
@@ -2664,7 +2814,7 @@ pub fn run_main_window(initial_tab: i32) {
             }
             if let Some(w) = weak.upgrade() {
                 if let Some(req) = crate::config::take_main_window_tab_request() {
-                    let target_tab = req.tab.clamp(0, 3);
+                    let target_tab = req.tab.clamp(0, 4);
                     if let Some(hwnd) = crate::overlay_win32::find_current_process_hwnd() {
                         if req.toggle_if_foreground
                             && w.get_active_tab() == target_tab
@@ -2696,6 +2846,7 @@ pub fn run_main_window(initial_tab: i32) {
                 if sync_st.revision != last_sync_rev {
                     last_sync_rev = sync_st.revision;
                     apply_sync_state_to_main_window(&w, &sync_st);
+                    apply_lookup_state_to_main_window(&w, &sync_st, &share_orgs_timer.borrow());
                 }
             }
         });
@@ -2898,4 +3049,247 @@ fn apply_sync_state_to_main_window(
         })
         .collect();
     win.set_sync_sos(ModelRc::new(VecModel::from(sos_items)));
+}
+
+fn apply_lookup_state_to_main_window(
+    win: &MainWindow,
+    st: &crate::sync_protocol::SyncUiState,
+    selected_share_orgs: &HashSet<String>,
+) {
+    use crate::settings_ui::{
+        LookupHistoryRow, LookupNoteRow, LookupOrgRow, LookupShareOrgOption, LookupWatchlistRow,
+    };
+
+    win.set_lookup_loading(st.lookup_loading);
+    win.set_lookup_error(st.lookup_error.clone().unwrap_or_default().into());
+    win.set_lookup_history_count(st.lookup_history_count as i32);
+    win.set_lookup_watchlist_count(st.kos_watchlist_count as i32);
+
+    let history_rows: Vec<LookupHistoryRow> = st
+        .lookup_history
+        .iter()
+        .map(|h| LookupHistoryRow {
+            handle: h.handle.as_str().into(),
+            uee_id: format!("#{}", h.uee_record_id).into(),
+            standing: h
+                .standing_average
+                .map(|a| {
+                    if a > 0.0 {
+                        format!("+{a:.1}")
+                    } else {
+                        format!("{a:.1}")
+                    }
+                })
+                .unwrap_or_else(|| "—".to_string())
+                .into(),
+            note_count: if h.note_count > 0 {
+                format!("{} Not.", h.note_count).into()
+            } else {
+                "".into()
+            },
+            is_kos: h.is_kos,
+        })
+        .collect();
+    win.set_lookup_history_rows(ModelRc::new(VecModel::from(history_rows)));
+
+    let wl_rows: Vec<LookupWatchlistRow> = st
+        .kos_watchlist
+        .iter()
+        .map(|w| {
+            let label = if w.target_type == "rsi_org" {
+                w.target_rsi_org_name
+                    .as_deref()
+                    .or(w.target_rsi_org_sid.as_deref())
+                    .unwrap_or("RSI-Org")
+                    .to_string()
+            } else {
+                w.handles
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Spieler".to_string())
+            };
+            LookupWatchlistRow {
+                label: label.into(),
+                org_tag: w.organization_tag.as_str().into(),
+                severity: crate::lookup::severity_label_de(&w.severity).into(),
+                reason: w.reason.as_str().into(),
+            }
+        })
+        .collect();
+    win.set_lookup_watchlist_rows(ModelRc::new(VecModel::from(wl_rows)));
+
+    let Some(ref d) = st.lookup_dossier else {
+        win.set_lookup_has_dossier(false);
+        return;
+    };
+
+    win.set_lookup_has_dossier(true);
+    win.set_lookup_citizen_ulid(d.citizen.ulid.as_str().into());
+    win.set_lookup_uee_id(format!("#{}", d.citizen.uee_record_id).into());
+    win.set_lookup_moniker(d.citizen.moniker.as_str().into());
+    win.set_lookup_handle(d.citizen.handle.as_str().into());
+    win.set_lookup_aliases(
+        d.citizen
+            .aliases
+            .iter()
+            .map(|a| a.handle.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+            .into(),
+    );
+    win.set_lookup_badge(d.citizen.badge_title.clone().unwrap_or_default().into());
+    win.set_lookup_enlisted(
+        d.citizen
+            .enlisted_label
+            .clone()
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+    );
+    win.set_lookup_location(
+        d.citizen
+            .location
+            .clone()
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+    );
+    win.set_lookup_fluency(
+        if d.citizen.fluency.is_empty() {
+            "—".to_string()
+        } else {
+            d.citizen.fluency.join(", ")
+        }
+        .into(),
+    );
+    win.set_lookup_bio(d.citizen.bio.clone().unwrap_or_default().into());
+    win.set_lookup_profile_url(d.citizen.rsi_profile_url.as_str().into());
+
+    let id_text = if d.citizenlink_identity.matched {
+        let name = d.citizenlink_identity.name.as_deref().unwrap_or("Nutzer");
+        if d.citizenlink_identity.is_friend {
+            format!("✓ CitizenLink-Nutzer: {name} (Freund)")
+        } else {
+            format!("✓ CitizenLink-Nutzer: {name}")
+        }
+    } else {
+        String::new()
+    };
+    win.set_lookup_identity_text(id_text.into());
+
+    let tags_txt = d
+        .tags
+        .iter()
+        .map(|t| format!("{} ({})", t.label, t.count))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    win.set_lookup_tags_text(tags_txt.into());
+
+    win.set_lookup_standing_label(
+        d.standing
+            .label
+            .clone()
+            .unwrap_or_else(|| "Keine Bewertung".to_string())
+            .into(),
+    );
+    win.set_lookup_standing_score(
+        d.standing
+            .average
+            .map(|a| {
+                if a > 0.0 {
+                    format!("+{a:.1} / +2.0")
+                } else {
+                    format!("{a:.1} / +2.0")
+                }
+            })
+            .unwrap_or_else(|| "—".to_string())
+            .into(),
+    );
+    win.set_lookup_standing_count(format!("{} Bew.", d.standing.count).into());
+    win.set_lookup_has_my_rating(d.standing.my_rating.is_some());
+    win.set_lookup_my_score(d.standing.my_rating.as_ref().map(|r| r.score).unwrap_or(0));
+
+    if let Some(km) = d.kos_matches.first() {
+        win.set_lookup_is_kos(true);
+        win.set_lookup_kos_org_tag(km.organization_tag.as_str().into());
+        win.set_lookup_kos_severity(km.severity.as_str().into());
+        win.set_lookup_kos_reason(km.reason.as_str().into());
+        win.set_lookup_kos_summary(
+            format!(
+                "[{}] {} ({}): {}",
+                km.organization_tag,
+                if km.match_type == "rsi_org" {
+                    format!("RSI-Org [{}]", km.target_rsi_org_sid.as_deref().unwrap_or("?"))
+                } else {
+                    "Direkt".to_string()
+                },
+                km.severity_label,
+                km.reason
+            )
+            .into(),
+        );
+    } else {
+        win.set_lookup_is_kos(false);
+    }
+
+    let org_rows: Vec<LookupOrgRow> = d
+        .citizen
+        .organizations
+        .iter()
+        .map(|o| {
+            let mut parts = Vec::new();
+            if let Some(ref sid) = o.sid {
+                parts.push(format!("[{sid}]"));
+            }
+            if let Some(ref r) = o.rank {
+                parts.push(r.clone());
+            }
+            if o.is_main {
+                parts.push("Hauptorg".to_string());
+            }
+            LookupOrgRow {
+                name: o.name.as_str().into(),
+                meta: parts.join(" · ").into(),
+                is_kos: o.is_kos,
+            }
+        })
+        .collect();
+    win.set_lookup_org_rows(ModelRc::new(VecModel::from(org_rows)));
+
+    let note_rows: Vec<LookupNoteRow> = d
+        .notes
+        .iter()
+        .map(|n| {
+            let mut meta_parts = Vec::new();
+            if !n.scope_labels.is_empty() {
+                meta_parts.push(n.scope_labels.join(", "));
+            }
+            if !n.tags.is_empty() {
+                let ts = n
+                    .tags
+                    .iter()
+                    .map(|t| t.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                meta_parts.push(ts);
+            }
+            LookupNoteRow {
+                ulid: n.ulid.as_str().into(),
+                author: n.author_name.as_str().into(),
+                body: n.body.as_str().into(),
+                meta: meta_parts.join(" · ").into(),
+                is_mine: n.is_mine,
+            }
+        })
+        .collect();
+    win.set_lookup_note_rows(ModelRc::new(VecModel::from(note_rows)));
+
+    let share_opts: Vec<LookupShareOrgOption> = d
+        .viewer_organizations
+        .iter()
+        .map(|o| LookupShareOrgOption {
+            ulid: o.ulid.as_str().into(),
+            tag: o.tag.as_str().into(),
+            selected: selected_share_orgs.contains(&o.ulid),
+        })
+        .collect();
+    win.set_lookup_share_orgs(ModelRc::new(VecModel::from(share_opts)));
 }

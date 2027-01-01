@@ -2968,6 +2968,11 @@ fn populate_sync_tab(win: &SettingsWindow, st: &SettingsState) {
     win.set_overlay_show_pings(st.config.overlay.show_pings);
     win.set_overlay_show_sos(st.config.overlay.show_sos);
     win.set_overlay_show_shard(st.config.overlay.show_shard_warning);
+    win.set_lookup_clipboard_auto_check(st.config.lookup.clipboard_auto_check);
+    win.set_lookup_log_trigger_enabled(st.config.lookup.log_trigger_enabled);
+    win.set_lookup_kos_sound_alert(st.config.lookup.kos_sound_alert);
+    win.set_lookup_overlay_show_kos_banner(st.config.lookup.overlay_show_kos_banner);
+    win.set_lookup_hotkey_quick(st.config.lookup.hotkey_quick_lookup.as_str().into());
     win.set_hk_open_dashboard(st.config.hotkeys.open_dashboard.as_str().into());
     win.set_hk_open_blueprints(st.config.hotkeys.open_blueprints.as_str().into());
     win.set_hk_open_ledger(st.config.hotkeys.open_ledger.as_str().into());
@@ -3868,6 +3873,14 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                 st.config.overlay.show_pings = w.get_overlay_show_pings();
                 st.config.overlay.show_sos = w.get_overlay_show_sos();
                 st.config.overlay.show_shard_warning = w.get_overlay_show_shard();
+                st.config.lookup.clipboard_auto_check = w.get_lookup_clipboard_auto_check();
+                st.config.lookup.log_trigger_enabled = w.get_lookup_log_trigger_enabled();
+                st.config.lookup.kos_sound_alert = w.get_lookup_kos_sound_alert();
+                st.config.lookup.overlay_show_kos_banner = w.get_lookup_overlay_show_kos_banner();
+                let ql_hk = w.get_lookup_hotkey_quick().trim().to_string();
+                if ql_hk.is_empty() || crate::hotkeys::validate_hotkey_spec(&ql_hk).is_ok() {
+                    st.config.lookup.hotkey_quick_lookup = ql_hk;
+                }
 
                 let raw_tok = w.get_sync_token_input().trim().to_string();
                 if !raw_tok.is_empty() {

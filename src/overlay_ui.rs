@@ -366,7 +366,7 @@ fn format_ping_age(age_secs: i64) -> String {
 
 fn ping_level_for_kind(kind: &str) -> i32 {
     match kind.trim().to_ascii_lowercase().as_str() {
-        "hostiles" | "need_med" => 4,
+        "hostiles" | "need_med" | "kos_spotted" => 4,
         "need_fuel" | "need_repair" => 3,
         _ => 2,
     }
@@ -599,6 +599,60 @@ pub fn run_overlay_window() {
         });
     }
 
+    {
+        let ipc_c = ipc.clone();
+        win.on_submit_quick_lookup(move |raw| {
+            let q = raw.trim().to_string();
+            if !q.is_empty() {
+                ipc_c.send(IpcCommand::LookupCitizen {
+                    query: q,
+                    force_refresh: false,
+                    source: "overlay".to_string(),
+                });
+            }
+        });
+    }
+
+    {
+        let weak = win.as_weak();
+        let inter = Rc::clone(&interactive);
+        let op = Rc::clone(&opacity);
+        win.on_close_quick_lookup(move || {
+            *inter.borrow_mut() = false;
+            if let Some(w) = weak.upgrade() {
+                w.set_quick_lookup_open(false);
+                w.set_interactive_mode(false);
+            }
+            #[cfg(windows)]
+            if let Some(hwnd) = overlay_win32::find_hwnd_by_title("CitizenLink Overlay") {
+                // Restore click-through and WS_EX_NOACTIVATE so game regains input cleanly.
+                overlay_win32::apply_overlay_styles_with_focus(hwnd, true, *op.borrow(), false);
+            }
+        });
+    }
+
+    {
+        let ipc_c = ipc.clone();
+        win.on_dismiss_kos_alert(move || {
+            ipc_c.send(IpcCommand::DismissOverlayKosAlert);
+        });
+    }
+
+    {
+        let ipc_c = ipc.clone();
+        win.on_report_kos_alert(move || {
+            let st = ipc_c.latest();
+            if let Some(ref alert) = st.overlay_kos_alert {
+                ipc_c.send(IpcCommand::ReportKosToGroup {
+                    handle: alert.handle.clone(),
+                    reason: alert.reason.clone(),
+                    org_tag: alert.org_tag.clone(),
+                    severity: alert.severity.clone(),
+                });
+            }
+        });
+    }
+
     let _ = win.show();
 
     #[cfg(windows)]
@@ -632,9 +686,27 @@ pub fn run_overlay_window() {
                 let next = !*inter.borrow();
                 *inter.borrow_mut() = next;
                 w.set_interactive_mode(next);
+                if !next {
+                    w.set_quick_lookup_open(false);
+                }
                 #[cfg(windows)]
                 if let Some(hwnd) = overlay_win32::find_hwnd_by_title("CitizenLink Overlay") {
-                    overlay_win32::apply_overlay_styles(hwnd, !next, *op.borrow());
+                    overlay_win32::apply_overlay_styles_with_focus(hwnd, !next, *op.borrow(), next);
+                }
+            }
+
+            if crate::config::take_overlay_quick_lookup_request() {
+                *inter.borrow_mut() = true;
+                w.set_interactive_mode(true);
+                // Re-create the conditional FocusScope/LineEdit so `init => { quick-lookup-input.focus(); }` fires every time.
+                w.set_quick_lookup_open(false);
+                w.set_quick_lookup_open(true);
+                let _ = w.show();
+                #[cfg(windows)]
+                if let Some(hwnd) = overlay_win32::find_hwnd_by_title("CitizenLink Overlay") {
+                    // Clear both WS_EX_TRANSPARENT and WS_EX_NOACTIVATE so keyboard typing goes to LineEdit immediately.
+                    overlay_win32::apply_overlay_styles_with_focus(hwnd, false, *op.borrow(), true);
+                    overlay_win32::bring_hwnd_to_front(hwnd as isize);
                 }
             }
 
@@ -685,6 +757,68 @@ pub fn run_overlay_window() {
                     .unwrap_or_default()
                     .into(),
             );
+
+            // Quick-Lookup result & KoS Alert Banner
+            w.set_quick_lookup_loading(state.lookup_loading);
+            w.set_quick_lookup_error(state.lookup_error.clone().unwrap_or_default().into());
+            if let Some(ref d) = state.lookup_dossier {
+                w.set_quick_lookup_has_result(true);
+                w.set_quick_lookup_handle(d.citizen.handle.as_str().into());
+                w.set_quick_lookup_uee_id(format!("#{}", d.citizen.uee_record_id).into());
+                let standing_txt = match d.standing.average {
+                    Some(avg) => {
+                        let signed = if avg > 0.0 {
+                            format!("+{avg:.1}")
+                        } else {
+                            format!("{avg:.1}")
+                        };
+                        format!("{signed} · {}", d.standing.label.as_deref().unwrap_or(""))
+                    }
+                    None => "Keine Bewertung".to_string(),
+                };
+                w.set_quick_lookup_standing(standing_txt.into());
+                if let Some(km) = d.kos_matches.first() {
+                    w.set_quick_lookup_is_kos(true);
+                    w.set_quick_lookup_kos_text(
+                        format!("[{}] {}: {}", km.organization_tag, km.severity_label, km.reason)
+                            .into(),
+                    );
+                } else {
+                    w.set_quick_lookup_is_kos(false);
+                    w.set_quick_lookup_kos_text("".into());
+                }
+                w.set_quick_lookup_top_note(
+                    d.notes
+                        .first()
+                        .map(|n| n.body.as_str())
+                        .unwrap_or("")
+                        .into(),
+                );
+            } else {
+                w.set_quick_lookup_has_result(false);
+            }
+
+            let show_kos_banner = Config::load(&resolve_config_path()).lookup.overlay_show_kos_banner;
+            if show_kos_banner {
+                if let Some(ref alert) = state.overlay_kos_alert {
+                    w.set_has_kos_alert(true);
+                    w.set_kos_alert_handle(alert.handle.as_str().into());
+                    w.set_kos_alert_meta(
+                        format!(
+                            "[{}] {} · {}",
+                            alert.org_tag,
+                            crate::lookup::severity_label_de(&alert.severity),
+                            alert.source_label
+                        )
+                        .into(),
+                    );
+                    w.set_kos_alert_reason(alert.reason.as_str().into());
+                } else {
+                    w.set_has_kos_alert(false);
+                }
+            } else {
+                w.set_has_kos_alert(false);
+            }
 
             // SOS
             let my_ulid = state.user_ulid.as_deref().unwrap_or("");

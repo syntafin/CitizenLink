@@ -13,6 +13,7 @@ mod i18n;
 mod ipc;
 mod layout;
 mod log_watcher;
+mod lookup;
 mod main_ui;
 mod overlay_ui;
 mod overlay_win32;
@@ -98,6 +99,8 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
             .ok();
         let mut last_tel_state: Option<TelemetryConnectionState> = None;
         let mut downed_trigger = DownedTrigger::default();
+        let mut clipboard_watcher = lookup::ClipboardWatcher::default();
+        let mut seen_ship_owners = std::collections::HashSet::<String>::new();
         let sync_handle = sync_client::start_sync_service();
         let mut last_game_running_for_overlay = false;
 
@@ -281,6 +284,33 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                     let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
                     discord.update(&rendered);
                     sync_handle.push_telemetry(&state, snap.as_ref(), game_running);
+
+                    // Passive Game.log trigger: foreign ship owner matched against 0-ms KoS watchlist
+                    if config.lookup.log_trigger_enabled {
+                        if let crate::state::GameMode::PersistentUniverse {
+                            ship_owner: Some(ref owner),
+                            ..
+                        } = state.mode
+                        {
+                            let key = owner.trim().to_ascii_lowercase();
+                            if !key.is_empty() && seen_ship_owners.insert(key) {
+                                sync_handle.check_passive_handle(
+                                    owner.clone(),
+                                    lookup::LookupTrigger::GameLogShipOwner,
+                                );
+                            }
+                        }
+                    }
+
+                    // Opt-in Win32 clipboard auto-check (only when explicitly enabled & game running)
+                    if config.lookup.clipboard_auto_check {
+                        if let Some(handle) = clipboard_watcher.poll_plausible_handle() {
+                            sync_handle.check_passive_handle(
+                                handle,
+                                lookup::LookupTrigger::Clipboard,
+                            );
+                        }
+                    }
 
                     if let Some(ref s) = snap {
                         if let Some(ev) = downed_trigger.update(&state, s, &config.downed_alerts) {
@@ -621,6 +651,13 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                         }
                         config::request_overlay_toggle_interactive();
                     }
+                    hotkeys::GlobalHotkeyAction::OverlayQuickLookup => {
+                        overlay_win32::allow_any_foreground_window();
+                        if !self.overlay_open.load(Ordering::SeqCst) {
+                            self.ensure_overlay_open();
+                        }
+                        config::request_overlay_quick_lookup();
+                    }
                     hotkeys::GlobalHotkeyAction::OpenMainTab(tab) => {
                         self.open_or_focus_main_window(tab);
                     }
@@ -841,6 +878,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "--groups") {
         main_ui::run_main_window(3);
+        return;
+    }
+    if args.iter().any(|a| a == "--lookup") {
+        main_ui::run_main_window(4);
         return;
     }
     if args.iter().any(|a| a == "--onboarding") {

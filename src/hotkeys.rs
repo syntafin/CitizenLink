@@ -14,6 +14,7 @@ const MOD_NOREPEAT: u32 = 0x4000;
 pub enum GlobalHotkeyAction {
     OverlayToggleVisible,
     OverlayToggleInteractive,
+    OverlayQuickLookup,
     OpenMainTab(i32),
     OpenSettings,
     TogglePresencePause,
@@ -237,7 +238,7 @@ pub fn poll_captured_hotkey() -> CaptureResult {
     CaptureResult::None
 }
 
-const BINDING_COUNT: usize = 8;
+const BINDING_COUNT: usize = 10;
 
 #[cfg(windows)]
 fn hotkey_bindings(config: &Config) -> [(i32, GlobalHotkeyAction, &str); BINDING_COUNT] {
@@ -281,6 +282,16 @@ fn hotkey_bindings(config: &Config) -> [(i32, GlobalHotkeyAction, &str); BINDING
             2008,
             GlobalHotkeyAction::TogglePresencePause,
             config.hotkeys.toggle_presence_pause.as_str(),
+        ),
+        (
+            2009,
+            GlobalHotkeyAction::OverlayQuickLookup,
+            config.lookup.hotkey_quick_lookup.as_str(),
+        ),
+        (
+            2010,
+            GlobalHotkeyAction::OpenMainTab(4),
+            config.hotkeys.open_lookup.as_str(),
         ),
     ]
 }
@@ -453,6 +464,10 @@ mod tests {
         assert_eq!(
             validate_hotkey_spec("Ctrl+Shift+B"),
             Ok(Some((MOD_CONTROL | MOD_SHIFT, b'B' as u32)))
+        );
+        assert_eq!(
+            validate_hotkey_spec("Ctrl+Alt+L"),
+            Ok(Some((MOD_CONTROL | MOD_ALT, b'L' as u32)))
         );
         assert_eq!(
             validate_hotkey_spec("Ctrl+InvalidKey"),

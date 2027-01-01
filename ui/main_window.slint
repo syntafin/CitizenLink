@@ -1,4 +1,4 @@
-import { Button, ScrollView, Slider } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, Slider } from "std-widgets.slint";
 import {
     Theme,
     BlueprintHistoryItem,
@@ -75,6 +75,41 @@ export struct SocialInboxItem {
     id: string,
     title: string,
     subtitle: string,
+}
+
+export struct LookupHistoryRow {
+    handle: string,
+    uee-id: string,
+    standing: string,
+    note-count: string,
+    is-kos: bool,
+}
+
+export struct LookupNoteRow {
+    ulid: string,
+    author: string,
+    body: string,
+    meta: string,
+    is-mine: bool,
+}
+
+export struct LookupWatchlistRow {
+    label: string,
+    org-tag: string,
+    severity: string,
+    reason: string,
+}
+
+export struct LookupOrgRow {
+    name: string,
+    meta: string,
+    is-kos: bool,
+}
+
+export struct LookupShareOrgOption {
+    ulid: string,
+    tag: string,
+    selected: bool,
 }
 
 export component MainWindow inherits Window {
@@ -198,6 +233,57 @@ export component MainWindow inherits Window {
     callback sync-toggle-overlay();
     callback sync-push-economy-payout();
 
+    // RSI Lookup & KoS Watchlist (tab 4)
+    in-out property <string> lookup-query: "";
+    in property <bool> lookup-loading: false;
+    in property <string> lookup-error: "";
+    in property <bool> lookup-has-dossier: false;
+    in property <string> lookup-citizen-ulid: "";
+    in property <string> lookup-uee-id: "";
+    in property <string> lookup-moniker: "";
+    in property <string> lookup-handle: "";
+    in property <string> lookup-aliases: "";
+    in property <string> lookup-badge: "";
+    in property <string> lookup-enlisted: "";
+    in property <string> lookup-location: "";
+    in property <string> lookup-fluency: "";
+    in property <string> lookup-bio: "";
+    in property <string> lookup-identity-text: "";
+    in property <string> lookup-tags-text: "";
+    in property <string> lookup-standing-label: "";
+    in property <string> lookup-standing-score: "";
+    in property <string> lookup-standing-count: "";
+    in property <bool> lookup-has-my-rating: false;
+    in property <int> lookup-my-score: 0;
+    in-out property <bool> lookup-share-friends: true;
+    in-out property <bool> lookup-share-private: false;
+    in-out property <string> lookup-note-input: "";
+    in property <bool> lookup-is-kos: false;
+    in property <string> lookup-kos-summary: "";
+    in property <string> lookup-kos-org-tag: "";
+    in property <string> lookup-kos-severity: "";
+    in property <string> lookup-kos-reason: "";
+    in property <string> lookup-profile-url: "";
+    in property <int> lookup-history-count: 0;
+    in property <int> lookup-watchlist-count: 0;
+    in-out property <bool> lookup-show-history: false;
+    in-out property <bool> lookup-show-watchlist: false;
+    in property <[LookupHistoryRow]> lookup-history-rows;
+    in property <[LookupWatchlistRow]> lookup-watchlist-rows;
+    in property <[LookupNoteRow]> lookup-note-rows;
+    in property <[LookupOrgRow]> lookup-org-rows;
+    in property <[LookupShareOrgOption]> lookup-share-orgs;
+
+    callback lookup-search(string, bool);
+    callback lookup-open-profile(string);
+    callback lookup-rate(int);
+    callback lookup-delete-rating();
+    callback lookup-add-note(string);
+    callback lookup-delete-note(string);
+    callback lookup-report-kos();
+    callback lookup-refresh-watchlist();
+    callback lookup-toggle-share-org(string);
+
     HorizontalLayout {
         // Left Sidebar
         Rectangle {
@@ -254,6 +340,12 @@ export component MainWindow inherits Window {
                     label: root.sync-inbox.length > 0 ? ("Gruppe & Freunde (" + root.sync-inbox.length + ")") : "Gruppe & Freunde";
                     active: root.active-tab == 3;
                     clicked => { root.active-tab = 3; }
+                }
+
+                NavItem {
+                    label: root.lookup-watchlist-count > 0 ? ("Lookup & KoS (" + root.lookup-watchlist-count + ")") : "Lookup & KoS";
+                    active: root.active-tab == 4;
+                    clicked => { root.active-tab = 4; }
                 }
 
                 Rectangle { vertical-stretch: 1; }
@@ -2443,6 +2535,297 @@ export component MainWindow inherits Window {
                             }
                             Text { text: f.status-text; font-size: 11px; color: Theme.text-secondary; }
                         }
+                    }
+                }
+
+                // TAB 4: RSI Citizen Lookup & Org KoS
+                if root.active-tab == 4 : VerticalLayout {
+                    spacing: 14px;
+
+                    Card {
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                height: 34px;
+                                placeholder-text: "RSI-Handle, Alias oder #UEE-ID...";
+                                text <=> root.lookup-query;
+                                accepted(val) => { root.lookup-search(val, false); }
+                            }
+                            Button {
+                                text: root.lookup-loading ? "Lade..." : "Abrufen";
+                                primary: true;
+                                height: 34px;
+                                enabled: !root.lookup-loading;
+                                clicked => { root.lookup-search(root.lookup-query, false); }
+                            }
+                            Button {
+                                text: "Verlauf (" + root.lookup-history-count + ")";
+                                height: 34px;
+                                clicked => {
+                                    root.lookup-show-history = !root.lookup-show-history;
+                                    root.lookup-show-watchlist = false;
+                                }
+                            }
+                            Button {
+                                text: "KoS (" + root.lookup-watchlist-count + ")";
+                                height: 34px;
+                                clicked => {
+                                    root.lookup-show-watchlist = !root.lookup-show-watchlist;
+                                    root.lookup-show-history = false;
+                                    root.lookup-refresh-watchlist();
+                                }
+                            }
+                        }
+
+                        if root.lookup-error != "" : Text {
+                            text: root.lookup-error;
+                            font-size: 12px;
+                            color: Theme.status-err;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.lookup-show-history : Card {
+                        SectionTitle { text: "Meine Lookups (" + root.lookup-history-count + ")"; }
+                        if root.lookup-history-rows.length == 0 : MutedText { text: "Noch keine Lookups im Verlauf."; }
+                        for row in root.lookup-history-rows : HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+                            Button {
+                                horizontal-stretch: 1;
+                                text: (row.is-kos ? "⚠ [KoS] " : "") + row.handle + "  " + row.uee-id;
+                                clicked => {
+                                    root.lookup-query = row.handle;
+                                    root.lookup-show-history = false;
+                                    root.lookup-search(row.handle, false);
+                                }
+                            }
+                            Text {
+                                text: row.standing + (row.note-count != "" ? (" · " + row.note-count) : "");
+                                font-size: 11px;
+                                color: row.is-kos ? Theme.status-err : Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.lookup-show-watchlist : Card {
+                        SectionTitle { text: "Lokaler KoS-Watchlist-Cache (" + root.lookup-watchlist-count + ")"; }
+                        if root.lookup-watchlist-rows.length == 0 : MutedText { text: "Keine aktiven KoS-Einträge in deinen Organisationen."; }
+                        for wl in root.lookup-watchlist-rows : Rectangle {
+                            border-radius: 6px;
+                            background: #231417;
+                            border-width: 1px;
+                            border-color: Theme.status-err;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 2px;
+                                Text {
+                                    text: "[" + wl.org-tag + "] " + wl.label + " · " + wl.severity;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #ff8a8a;
+                                }
+                                Text {
+                                    text: wl.reason;
+                                    font-size: 11px;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.lookup-has-dossier && root.lookup-is-kos : Rectangle {
+                        border-radius: 8px;
+                        background: #361317;
+                        border-width: 1px;
+                        border-color: Theme.status-err;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "⚠ Kill on Sight (KoS)-Warnung"; font-size: 13px; font-weight: 700; color: #ff8a8a; }
+                                Text { text: root.lookup-kos-summary; font-size: 12px; color: Theme.text-primary; wrap: word-wrap; }
+                            }
+                            if root.sync-has-active-group : Button {
+                                text: "KoS an Gruppe melden";
+                                primary: true;
+                                clicked => { root.lookup-report-kos(); }
+                            }
+                        }
+                    }
+
+                    if root.lookup-has-dossier : Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "UEE Citizen Record " + root.lookup-uee-id; font-size: 12px; font-weight: 600; color: Theme.accent; }
+                                Text { text: root.lookup-moniker; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
+                                Text {
+                                    text: "Handle: " + root.lookup-handle + (root.lookup-badge != "" ? (" · " + root.lookup-badge) : "");
+                                    font-size: 12px;
+                                    color: Theme.text-secondary;
+                                }
+                                if root.lookup-aliases != "" : Text {
+                                    text: "Früher bekannt als: " + root.lookup-aliases;
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                }
+                                if root.lookup-identity-text != "" : Text {
+                                    text: root.lookup-identity-text;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.status-ok;
+                                }
+                                if root.lookup-tags-text != "" : Text {
+                                    text: "Tags: " + root.lookup-tags-text;
+                                    font-size: 11px;
+                                    color: Theme.accent;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Button {
+                                    text: "RSI-Profil";
+                                    clicked => { root.lookup-open-profile(root.lookup-profile-url); }
+                                }
+                                Button {
+                                    text: "Aktualisieren";
+                                    clicked => { root.lookup-search(root.lookup-handle, true); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 18px;
+                            VerticalLayout {
+                                Text { text: "Registriert"; font-size: 11px; color: Theme.text-muted; }
+                                Text { text: root.lookup-enlisted; font-size: 12px; font-weight: 600; color: Theme.text-primary; }
+                            }
+                            VerticalLayout {
+                                Text { text: "Standort"; font-size: 11px; color: Theme.text-muted; }
+                                Text { text: root.lookup-location; font-size: 12px; font-weight: 600; color: Theme.text-primary; }
+                            }
+                            VerticalLayout {
+                                Text { text: "Sprachen"; font-size: 11px; color: Theme.text-muted; }
+                                Text { text: root.lookup-fluency; font-size: 12px; font-weight: 600; color: Theme.text-primary; }
+                            }
+                        }
+
+                        if root.lookup-bio != "" : VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Bio"; font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                            Text { text: root.lookup-bio; font-size: 12px; color: Theme.text-primary; wrap: word-wrap; }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Organisationen (" + root.lookup-org-rows.length + ")"; font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                            if root.lookup-org-rows.length == 0 : MutedText { text: "Keine öffentlichen Organisationen im RSI-Profil."; }
+                            for o in root.lookup-org-rows : Text {
+                                text: (o.is-kos ? "⚠ [KoS-Org] " : "• ") + o.name + (o.meta != "" ? (" · " + o.meta) : "");
+                                font-size: 12px;
+                                color: o.is-kos ? Theme.status-err : Theme.text-primary;
+                            }
+                        }
+                    }
+
+                    if root.lookup-has-dossier : Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            SectionTitle { text: "Standing (" + root.lookup-standing-count + ")"; }
+                            Text { text: root.lookup-standing-label + " · " + root.lookup-standing-score; font-size: 13px; font-weight: 700; color: Theme.accent; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button { horizontal-stretch: 1; text: "-2 Feindlich"; primary: root.lookup-has-my-rating && root.lookup-my-score == -2; clicked => { root.lookup-rate(-2); } }
+                            Button { horizontal-stretch: 1; text: "-1 Kritisch"; primary: root.lookup-has-my-rating && root.lookup-my-score == -1; clicked => { root.lookup-rate(-1); } }
+                            Button { horizontal-stretch: 1; text: "0 Neutral"; primary: root.lookup-has-my-rating && root.lookup-my-score == 0; clicked => { root.lookup-rate(0); } }
+                            Button { horizontal-stretch: 1; text: "+1 Verlässlich"; primary: root.lookup-has-my-rating && root.lookup-my-score == 1; clicked => { root.lookup-rate(1); } }
+                            Button { horizontal-stretch: 1; text: "+2 Verbündet"; primary: root.lookup-has-my-rating && root.lookup-my-score == 2; clicked => { root.lookup-rate(2); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: space-between;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button {
+                                    text: root.lookup-share-private ? "● Privat" : "Privat";
+                                    primary: root.lookup-share-private;
+                                    clicked => {
+                                        root.lookup-share-private = true;
+                                        root.lookup-share-friends = false;
+                                    }
+                                }
+                                Button {
+                                    text: root.lookup-share-friends ? "● Freunde" : "Freunde";
+                                    primary: root.lookup-share-friends;
+                                    clicked => {
+                                        root.lookup-share-friends = !root.lookup-share-friends;
+                                        if root.lookup-share-friends { root.lookup-share-private = false; }
+                                    }
+                                }
+                                for so in root.lookup-share-orgs : Button {
+                                    text: (so.selected ? "● " : "") + "[" + so.tag + "]";
+                                    primary: so.selected;
+                                    clicked => {
+                                        root.lookup-share-private = false;
+                                        root.lookup-toggle-share-org(so.ulid);
+                                    }
+                                }
+                            }
+                            if root.lookup-has-my-rating : Button {
+                                text: "Entfernen";
+                                clicked => { root.lookup-delete-rating(); }
+                            }
+                        }
+                    }
+
+                    if root.lookup-has-dossier : Card {
+                        SectionTitle { text: "Notizen (" + root.lookup-note-rows.length + ")"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                height: 34px;
+                                placeholder-text: "Notiz hinzufügen (Sichtbarkeit oben gewählt)...";
+                                text <=> root.lookup-note-input;
+                                accepted(val) => { root.lookup-add-note(val); }
+                            }
+                            Button {
+                                text: "Speichern";
+                                primary: true;
+                                height: 34px;
+                                clicked => { root.lookup-add-note(root.lookup-note-input); }
+                            }
+                        }
+                        for n in root.lookup-note-rows : HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text { text: n.author + " · " + n.meta; font-size: 11px; color: Theme.text-muted; }
+                                Text { text: n.body; font-size: 12px; color: Theme.text-primary; wrap: word-wrap; }
+                            }
+                            if n.is-mine : Button {
+                                text: "Löschen";
+                                clicked => { root.lookup-delete-note(n.ulid); }
+                            }
+                        }
+                    }
+
+                    if !root.lookup-has-dossier && root.lookup-error == "" && !root.lookup-show-history && !root.lookup-show-watchlist : Card {
+                        MutedText { text: "Gib oben einen RSI-Handle, früheren Alias oder eine #UEE-ID ein. Tipp: Mit Ctrl+Alt+L öffnest du den Quick-Lookup direkt im Overlay."; }
                     }
                 }
             }

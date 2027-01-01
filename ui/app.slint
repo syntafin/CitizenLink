@@ -511,6 +511,11 @@ export component SettingsWindow inherits Window {
     in-out property <bool> overlay-show-ships: true;
     in-out property <bool> overlay-show-contracts: true;
     in-out property <bool> overlay-show-pings: true;
+    in-out property <bool> lookup-clipboard-auto-check: false;
+    in-out property <bool> lookup-log-trigger-enabled: true;
+    in-out property <bool> lookup-kos-sound-alert: true;
+    in-out property <bool> lookup-overlay-show-kos-banner: true;
+    in-out property <string> lookup-hotkey-quick: "Ctrl+Alt+L";
     in-out property <bool> overlay-show-sos: true;
     in-out property <bool> overlay-show-shard: true;
 
@@ -1373,6 +1378,45 @@ export component SettingsWindow inherits Window {
                             SettingToggleRow { label: root.tr.overlay-show-sos; checked <=> root.overlay-show-sos; }
                             SettingToggleRow { label: root.tr.overlay-show-shard; checked <=> root.overlay-show-shard; }
                             SettingToggleRow { label: root.tr.overlay-show-pings; checked <=> root.overlay-show-pings; }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                            Text {
+                                text: "RSI Lookup & KoS-Alarme";
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                            }
+                            SettingToggleRow {
+                                label: "KoS-Warnbanner im Overlay anzeigen";
+                                checked <=> root.lookup-overlay-show-kos-banner;
+                            }
+                            SettingToggleRow {
+                                label: "Warnton bei KoS-Treffer / KoS-Ping";
+                                checked <=> root.lookup-kos-sound-alert;
+                            }
+                            SettingToggleRow {
+                                label: "Passiver Game.log-Check (fremde Schiffsbesitzer)";
+                                checked <=> root.lookup-log-trigger-enabled;
+                            }
+                            SettingToggleRow {
+                                label: "Clipboard-Auto-Check (Opt-in, nur bei laufendem Spiel, lokal gegen KoS-Cache)";
+                                checked <=> root.lookup-clipboard-auto-check;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "Quick-Lookup Hotkey (Overlay + Autofokus):";
+                                    font-size: 12px;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 28px;
+                                    placeholder-text: "Ctrl+Alt+L";
+                                    text <=> root.lookup-hotkey-quick;
+                                }
+                            }
                         }
                     }
 

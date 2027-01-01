@@ -1,6 +1,8 @@
 use crate::alerts::{DownedContext, DownedTriggerEvent};
-use crate::config::{resolve_config_path, CitizenLinkSyncConfig, Config};
+use crate::config::{current_unix_ms, resolve_config_path, CitizenLinkSyncConfig, Config};
 use crate::ipc;
+use crate::lookup::{self, KosWatchlistCache, LookupTrigger, OverlayKosAlert};
+use crate::overlay_win32;
 use crate::secret_store;
 use crate::state::PresenceState;
 use crate::sync_protocol::{
@@ -27,6 +29,10 @@ pub enum SyncFeedEvent {
         game_running: bool,
     },
     Downed(DownedTriggerEvent),
+    PassiveHandle {
+        handle: String,
+        trigger: LookupTrigger,
+    },
     ConfigReloaded,
 }
 
@@ -53,6 +59,12 @@ impl SyncHandle {
 
     pub fn push_downed(&self, event: DownedTriggerEvent) {
         let _ = self.feed_tx.send(SyncFeedEvent::Downed(event));
+    }
+
+    pub fn check_passive_handle(&self, handle: String, trigger: LookupTrigger) {
+        let _ = self
+            .feed_tx
+            .send(SyncFeedEvent::PassiveHandle { handle, trigger });
     }
 
     pub fn notify_config_reloaded(&self) {
@@ -523,15 +535,60 @@ async fn run_sync_loop(
     shutdown: Arc<AtomicBool>,
 ) {
     let shared_state = Arc::new(Mutex::new(SyncUiState::default()));
+    let watchlist_path = KosWatchlistCache::default_path();
+    let watchlist_cache = Arc::new(Mutex::new(KosWatchlistCache::load(&watchlist_path)));
     let mut cfg = Config::load(&resolve_config_path()).sync;
     let session_ulid = ulid::Ulid::new().to_string();
     let mut last_game_running = false;
     let mut last_active_sos_id: Option<String> = None;
+    let mut last_location_label: Option<String> = None;
+    let mut last_shard_label: Option<String> = None;
+
+    if let (Ok(wl), Ok(mut g)) = (watchlist_cache.lock(), shared_state.lock()) {
+        g.kos_watchlist_count = wl.entries.len() as u32;
+        g.kos_watchlist = wl.entries.clone();
+    }
 
     let publish = |st: &Arc<Mutex<SyncUiState>>, tx: &watch::Sender<SyncUiState>| {
         if let Ok(mut g) = st.lock() {
             g.revision += 1;
             let _ = tx.send(g.clone());
+        }
+    };
+
+    let handle_passive = |handle: &str,
+                          trigger: LookupTrigger,
+                          wl_arc: &Arc<Mutex<KosWatchlistCache>>,
+                          st_arc: &Arc<Mutex<SyncUiState>>,
+                          tx: &watch::Sender<SyncUiState>| {
+        let hit_opt = wl_arc.lock().ok().and_then(|wl| {
+            wl.match_handle(handle).into_iter().next().cloned()
+        });
+        if let Some(hit) = hit_opt {
+            let full_cfg = Config::load(&resolve_config_path());
+            let source_label = match trigger {
+                LookupTrigger::Clipboard => "Clipboard",
+                LookupTrigger::GameLogShipOwner => "Game.log",
+                LookupTrigger::OverlayQuick => "Overlay",
+                LookupTrigger::Manual => "Lookup",
+                LookupTrigger::FutureTelemetryTarget => "Telemetrie",
+            };
+            let manual_status = if let Ok(mut g) = st_arc.lock() {
+                g.overlay_kos_alert = Some(OverlayKosAlert {
+                    handle: handle.to_string(),
+                    uee_record_id: hit.uee_record_id,
+                    org_tag: hit.organization_tag,
+                    severity: hit.severity,
+                    reason: hit.reason,
+                    source_label: source_label.to_string(),
+                    triggered_at_ms: current_unix_ms() as i64,
+                });
+                g.manual_status.clone()
+            } else {
+                "auto".to_string()
+            };
+            publish(st_arc, tx);
+            overlay_win32::play_alert_cue(full_cfg.lookup.kos_sound_alert, &manual_status);
         }
     };
 
@@ -694,6 +751,7 @@ async fn run_sync_loop(
         }
 
         let (meta_tx, mut meta_rx) = mpsc::unbounded_channel::<MetadataRefreshResult>();
+        let (lookup_tx, mut lookup_rx) = mpsc::unbounded_channel::<LookupTaskEvent>();
         let mut last_tel_sent = Instant::now() - Duration::from_secs(5);
         let mut last_tel_sig = String::new();
         let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
@@ -704,6 +762,10 @@ async fn run_sync_loop(
             Instant::now() + Duration::from_secs(creds.ttl_seconds.saturating_sub(60).max(60));
         let mut should_reconnect = false;
         let webapp_base = cfg.webapp_url.trim().trim_end_matches('/').to_string();
+
+        // Initial watchlist & lookup history sync on connect
+        spawn_watchlist_refresh(webapp_base.clone(), token_str.clone(), lookup_tx.clone());
+        spawn_history_refresh(webapp_base.clone(), token_str.clone(), lookup_tx.clone());
 
         while !shutdown.load(Ordering::SeqCst) && !should_reconnect {
             if Instant::now() >= refresh_at {
@@ -789,6 +851,13 @@ async fn run_sync_loop(
                                             webapp_base.clone(),
                                             token_str.clone(),
                                             meta_tx.clone(),
+                                        );
+                                    }
+                                    "org.kos_updated" => {
+                                        spawn_watchlist_refresh(
+                                            webapp_base.clone(),
+                                            token_str.clone(),
+                                            lookup_tx.clone(),
                                         );
                                     }
                                     "presence.updated" => {
@@ -905,11 +974,19 @@ async fn run_sync_loop(
                                     "group.ping.received" => {
                                         if let Some(v) = msg.get("ping") {
                                             if let Ok(ping) = serde_json::from_value::<QuickPingItem>(v.clone()) {
-                                                if let Ok(mut g) = shared_state.lock() {
+                                                let is_kos = ping.kind.eq_ignore_ascii_case("kos_spotted");
+                                                let manual_status = if let Ok(mut g) = shared_state.lock() {
                                                     g.recent_pings.insert(0, ping);
                                                     g.recent_pings.truncate(12);
-                                                }
+                                                    g.manual_status.clone()
+                                                } else {
+                                                    "auto".to_string()
+                                                };
                                                 publish(&shared_state, &state_tx);
+                                                if is_kos {
+                                                    let full_cfg = Config::load(&resolve_config_path());
+                                                    overlay_win32::play_alert_cue(full_cfg.lookup.kos_sound_alert, &manual_status);
+                                                }
                                             }
                                         }
                                     }
@@ -940,6 +1017,13 @@ async fn run_sync_loop(
                             should_reconnect = true;
                         }
                         Some(SyncFeedEvent::Telemetry { state, snap, game_running }) => {
+                            let tel_payload = build_telemetry_payload(&state, snap.as_ref().as_ref(), &cfg, &session_ulid);
+                            if tel_payload.location_leaf.is_some() {
+                                last_location_label = tel_payload.location_leaf.clone();
+                            }
+                            if tel_payload.shard_name.is_some() {
+                                last_shard_label = tel_payload.shard_name.clone();
+                            }
                             if game_running != last_game_running {
                                 last_game_running = game_running;
                                 let status_frame = json!({
@@ -951,12 +1035,14 @@ async fn run_sync_loop(
                                 let _ = ws_tx.send(Message::Text(status_frame.to_string().into())).await;
                             }
                             if cfg.active_group_ulid.is_some() {
-                                let payload = build_telemetry_payload(&state, snap.as_ref().as_ref(), &cfg, &session_ulid);
+                                let payload = tel_payload;
                                 let critical_sig = format!(
-                                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
                                     payload.shard_name,
                                     payload.location_leaf,
+                                    payload.locomotion.as_deref(),
                                     payload.ship.as_ref().and_then(|s| s.name.as_deref()),
+                                    payload.ship.as_ref().and_then(|s| s.master_mode.as_deref()),
                                     payload.ship.as_ref().map(|s| (s.under_fire, s.missile_warning, s.qt_state.as_deref())),
                                     payload.contract.as_ref().map(|c| (c.title.as_str(), c.completed)),
                                     payload.vitals.as_ref().map(|v| v.state.as_str())
@@ -995,6 +1081,9 @@ async fn run_sync_loop(
                                     }
                                 }
                             }
+                        }
+                        Some(SyncFeedEvent::PassiveHandle { handle, trigger }) => {
+                            handle_passive(&handle, trigger, &watchlist_cache, &shared_state, &state_tx);
                         }
                         None => break,
                     }
@@ -1162,6 +1251,141 @@ async fn run_sync_loop(
                                     let _ = tx_refresh.send(fetch_friends_groups_and_inbox(&base, &tok));
                                 });
                             }
+                            IpcCommand::DismissOverlayKosAlert => {
+                                if let Ok(mut g) = shared_state.lock() {
+                                    g.overlay_kos_alert = None;
+                                }
+                                publish(&shared_state, &state_tx);
+                            }
+                            IpcCommand::ReportKosToGroup {
+                                handle,
+                                reason,
+                                org_tag,
+                                severity,
+                            } => {
+                                if let Some(ref gid) = cfg.active_group_ulid {
+                                    let loc = last_location_label.as_deref().unwrap_or("Unbekannt");
+                                    let shard = last_shard_label.as_deref().unwrap_or("—");
+                                    let msg = if org_tag.trim().is_empty() {
+                                        format!("{handle} ({severity}) · {reason} @ {loc} ({shard})")
+                                    } else {
+                                        format!("{handle} [{org_tag}] ({severity}) · {reason} @ {loc} ({shard})")
+                                    };
+                                    let frame = json!({
+                                        "type": "group.ping.send",
+                                        "group_ulid": gid,
+                                        "kind": "kos_spotted",
+                                        "message": msg,
+                                    });
+                                    let _ = ws_tx.send(Message::Text(frame.to_string().into())).await;
+                                }
+                            }
+                            IpcCommand::RefreshKosWatchlist => {
+                                spawn_watchlist_refresh(webapp_base.clone(), token_str.clone(), lookup_tx.clone());
+                            }
+                            IpcCommand::RefreshLookupHistory => {
+                                spawn_history_refresh(webapp_base.clone(), token_str.clone(), lookup_tx.clone());
+                            }
+                            IpcCommand::LookupCitizen {
+                                query,
+                                force_refresh,
+                                source,
+                            } => {
+                                if let Ok(mut g) = shared_state.lock() {
+                                    g.lookup_loading = true;
+                                    g.lookup_error = None;
+                                }
+                                publish(&shared_state, &state_tx);
+                                let base = webapp_base.clone();
+                                let tok = token_str.clone();
+                                let tx = lookup_tx.clone();
+                                let src = if source.trim().is_empty() {
+                                    "desktop".to_string()
+                                } else {
+                                    source
+                                };
+                                tokio::task::spawn_blocking(move || {
+                                    let res = lookup::fetch_lookup(&base, &tok, &query, force_refresh, &src);
+                                    let _ = tx.send(LookupTaskEvent::Dossier {
+                                        result: Box::new(res),
+                                        source: src,
+                                    });
+                                });
+                            }
+                            IpcCommand::SaveCitizenRating {
+                                citizen_ulid,
+                                score,
+                                share_with_friends,
+                                organization_ulids,
+                            } => {
+                                let base = webapp_base.clone();
+                                let tok = token_str.clone();
+                                let tx = lookup_tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let res = lookup::upsert_rating(
+                                        &base,
+                                        &tok,
+                                        &citizen_ulid,
+                                        score,
+                                        share_with_friends,
+                                        &organization_ulids,
+                                    );
+                                    let _ = tx.send(LookupTaskEvent::Dossier {
+                                        result: Box::new(res),
+                                        source: "desktop".to_string(),
+                                    });
+                                });
+                            }
+                            IpcCommand::DeleteCitizenRating { citizen_ulid } => {
+                                let base = webapp_base.clone();
+                                let tok = token_str.clone();
+                                let tx = lookup_tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let res = lookup::delete_rating(&base, &tok, &citizen_ulid);
+                                    let _ = tx.send(LookupTaskEvent::Dossier {
+                                        result: Box::new(res),
+                                        source: "desktop".to_string(),
+                                    });
+                                });
+                            }
+                            IpcCommand::AddCitizenNote {
+                                citizen_ulid,
+                                body,
+                                tags,
+                                share_with_friends,
+                                organization_ulids,
+                            } => {
+                                let base = webapp_base.clone();
+                                let tok = token_str.clone();
+                                let tx = lookup_tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let res = lookup::add_note(
+                                        &base,
+                                        &tok,
+                                        &citizen_ulid,
+                                        &body,
+                                        &tags,
+                                        share_with_friends,
+                                        &organization_ulids,
+                                    );
+                                    let _ = tx.send(LookupTaskEvent::Dossier {
+                                        result: Box::new(res),
+                                        source: "desktop".to_string(),
+                                    });
+                                });
+                            }
+                            IpcCommand::DeleteCitizenNote { note_ulid } => {
+                                let base = webapp_base.clone();
+                                let tok = token_str.clone();
+                                let tx = lookup_tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let res = lookup::delete_note(&base, &tok, &note_ulid);
+                                    let _ = tx.send(LookupTaskEvent::Dossier {
+                                        result: Box::new(res),
+                                        source: "desktop".to_string(),
+                                    });
+                                });
+                            }
                             rest_cmd => {
                                 let base = cfg.webapp_url.trim().trim_end_matches('/').to_string();
                                 let tok = token_str.clone();
@@ -1171,6 +1395,69 @@ async fn run_sync_loop(
                                 });
                             }
                         }
+                    }
+                }
+                Some(lookup_ev) = lookup_rx.recv() => {
+                    match lookup_ev {
+                        LookupTaskEvent::Dossier { result, source } => {
+                            let mut kos_sound_manual: Option<String> = None;
+                            if let Ok(mut g) = shared_state.lock() {
+                                g.lookup_loading = false;
+                                match *result {
+                                    Ok(dossier) => {
+                                        g.lookup_error = None;
+                                        g.lookup_history_count = dossier.my_lookups_count;
+                                        if let Some(first_kos) = dossier.kos_matches.first() {
+                                            if source != "desktop" {
+                                                g.overlay_kos_alert = Some(OverlayKosAlert {
+                                                    handle: dossier.citizen.handle.clone(),
+                                                    uee_record_id: Some(dossier.citizen.uee_record_id),
+                                                    org_tag: first_kos.organization_tag.clone(),
+                                                    severity: first_kos.severity.clone(),
+                                                    reason: first_kos.reason.clone(),
+                                                    source_label: source,
+                                                    triggered_at_ms: current_unix_ms() as i64,
+                                                });
+                                                kos_sound_manual = Some(g.manual_status.clone());
+                                            }
+                                        }
+                                        g.lookup_dossier = Some(dossier);
+                                    }
+                                    Err(err) => {
+                                        g.lookup_error = Some(err);
+                                    }
+                                }
+                            }
+                            publish(&shared_state, &state_tx);
+                            if let Some(ms) = kos_sound_manual {
+                                let full_cfg = Config::load(&resolve_config_path());
+                                overlay_win32::play_alert_cue(full_cfg.lookup.kos_sound_alert, &ms);
+                            }
+                            spawn_history_refresh(webapp_base.clone(), token_str.clone(), lookup_tx.clone());
+                        }
+                        LookupTaskEvent::History(Ok(hist)) => {
+                            if let Ok(mut g) = shared_state.lock() {
+                                g.lookup_history_count = hist.total_count;
+                                g.lookup_history = hist.items;
+                            }
+                            publish(&shared_state, &state_tx);
+                        }
+                        LookupTaskEvent::History(Err(_)) => {}
+                        LookupTaskEvent::Watchlist(Ok(payload)) => {
+                            let cache = KosWatchlistCache::from_payload(payload);
+                            cache.save(&watchlist_path);
+                            let count = cache.entries.len() as u32;
+                            let entries = cache.entries.clone();
+                            if let Ok(mut wl) = watchlist_cache.lock() {
+                                *wl = cache;
+                            }
+                            if let Ok(mut g) = shared_state.lock() {
+                                g.kos_watchlist_count = count;
+                                g.kos_watchlist = entries;
+                            }
+                            publish(&shared_state, &state_tx);
+                        }
+                        LookupTaskEvent::Watchlist(Err(_)) => {}
                     }
                 }
                 Some(meta_res) = meta_rx.recv() => {
@@ -1285,6 +1572,39 @@ fn dispatch_rest_command(base: &str, token: &str, active_gid: Option<&str>, cmd:
         }
         _ => {}
     }
+}
+
+enum LookupTaskEvent {
+    Dossier {
+        result: Box<Result<lookup::LookupDossierDto, String>>,
+        source: String,
+    },
+    History(Result<lookup::LookupHistoryResponseDto, String>),
+    Watchlist(Result<lookup::KosWatchlistPayload, String>),
+}
+
+fn spawn_watchlist_refresh(
+    base: String,
+    token: String,
+    tx: mpsc::UnboundedSender<LookupTaskEvent>,
+) {
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(LookupTaskEvent::Watchlist(lookup::fetch_kos_watchlist(
+            &base, &token,
+        )));
+    });
+}
+
+fn spawn_history_refresh(
+    base: String,
+    token: String,
+    tx: mpsc::UnboundedSender<LookupTaskEvent>,
+) {
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(LookupTaskEvent::History(lookup::fetch_history(
+            &base, &token,
+        )));
+    });
 }
 
 fn persist_sync_config(sync_cfg: &CitizenLinkSyncConfig) {

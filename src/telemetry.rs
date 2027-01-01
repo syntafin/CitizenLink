@@ -197,9 +197,20 @@ pub struct AnnunciatorSummary {
     pub shld_warn: bool,
     pub cool_warn: bool,
     pub qdrv_warn: bool,
+    pub radr_warn: bool,
     pub prox_warn: bool,
     pub hit_warn: bool,
     pub misl_warn: bool,
+    pub pwr_state: u8,
+    pub wpn_state: u8,
+    pub thr_state: u8,
+    pub shld_state: u8,
+    pub cool_state: u8,
+    pub qdrv_state: u8,
+    pub radr_state: u8,
+    pub prox_state: u8,
+    pub hit_state: u8,
+    pub misl_state: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -669,6 +680,7 @@ impl TelemetrySnapshot {
                     })
                     .unwrap_or((MasterMode::Unknown, false));
 
+                let clamp_state = |raw: i32| raw.clamp(0, 6) as u8;
                 let annunciators = vs
                     .annunciators
                     .as_ref()
@@ -679,9 +691,20 @@ impl TelemetrySnapshot {
                         shld_warn: a.shld >= 3,
                         cool_warn: a.cool >= 3,
                         qdrv_warn: a.qdrv >= 3,
+                        radr_warn: a.radr >= 3,
                         prox_warn: a.prox >= 3,
                         hit_warn: a.hit >= 3,
                         misl_warn: a.misl >= 3,
+                        pwr_state: clamp_state(a.pwr),
+                        wpn_state: clamp_state(a.wpn),
+                        thr_state: clamp_state(a.thr),
+                        shld_state: clamp_state(a.shld),
+                        cool_state: clamp_state(a.cool),
+                        qdrv_state: clamp_state(a.qdrv),
+                        radr_state: clamp_state(a.radr),
+                        prox_state: clamp_state(a.prox),
+                        hit_state: clamp_state(a.hit),
+                        misl_state: clamp_state(a.misl),
                     })
                     .unwrap_or_default();
                 let (under_fire, missile_warning) =

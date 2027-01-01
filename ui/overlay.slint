@@ -1,4 +1,4 @@
-import { Button, Slider } from "std-widgets.slint";
+import { Button, LineEdit, Slider } from "std-widgets.slint";
 import { Theme } from "common.slint";
 
 export struct OverlayMemberCard {
@@ -91,6 +91,23 @@ export component OverlayWindow inherits Window {
     in property <bool> show-pings: true;
     in property <bool> show-shard-warning: true;
 
+    // Quick-Lookup (hotkey-triggered with autofocus) & KoS Alert Banner
+    in-out property <bool> quick-lookup-open: false;
+    in-out property <string> quick-lookup-query: "";
+    in property <bool> quick-lookup-loading: false;
+    in property <string> quick-lookup-error: "";
+    in property <bool> quick-lookup-has-result: false;
+    in property <string> quick-lookup-handle: "";
+    in property <string> quick-lookup-uee-id: "";
+    in property <string> quick-lookup-standing: "";
+    in property <bool> quick-lookup-is-kos: false;
+    in property <string> quick-lookup-kos-text: "";
+    in property <string> quick-lookup-top-note: "";
+    in property <bool> has-kos-alert: false;
+    in property <string> kos-alert-handle: "";
+    in property <string> kos-alert-meta: "";
+    in property <string> kos-alert-reason: "";
+
     in property <bool> has-ready-check: false;
     in property <string> ready-check-id: "";
     in property <string> ready-check-label: "";
@@ -114,6 +131,10 @@ export component OverlayWindow inherits Window {
     callback respond-ready-check(bool);
     callback send-ping(string);
     callback hide-overlay();
+    callback submit-quick-lookup(string);
+    callback close-quick-lookup();
+    callback dismiss-kos-alert();
+    callback report-kos-alert();
 
     private property <length> drag-start-x;
     private property <length> drag-start-y;
@@ -199,6 +220,171 @@ export component OverlayWindow inherits Window {
                     moved => {
                         if self.pressed {
                             root.drag-window(self.mouse-x - root.drag-start-x, self.mouse-y - root.drag-start-y);
+                        }
+                    }
+                }
+            }
+
+            // Prominent KoS Alert Banner (visible in both click-through and interactive modes)
+            if root.has-kos-alert : Rectangle {
+                border-radius: 6px;
+                background: #3d1216;
+                border-width: 1px;
+                border-color: Theme.status-err;
+
+                VerticalLayout {
+                    padding: 9px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: space-between;
+                        Text {
+                            text: "⚠ KoS-KONTAKT: " + root.kos-alert-handle;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #ff8a8a;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        if root.kos-alert-meta != "" : Text {
+                            text: root.kos-alert-meta;
+                            font-size: 10px;
+                            font-weight: 600;
+                            color: #ffc1c1;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.kos-alert-reason != "" : Text {
+                        text: root.kos-alert-reason;
+                        font-size: 11px;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+
+                    if root.interactive-mode : HorizontalLayout {
+                        spacing: 6px;
+                        padding-top: 2px;
+                        Button {
+                            text: "An Gruppe melden";
+                            height: 24px;
+                            primary: true;
+                            clicked => { root.report-kos-alert(); }
+                        }
+                        Button {
+                            text: "Schließen";
+                            height: 24px;
+                            clicked => { root.dismiss-kos-alert(); }
+                        }
+                    }
+                }
+            }
+
+            // Quick-Lookup input bar with Escape close & Enter submit (autofocused via hotkey)
+            if root.quick-lookup-open : Rectangle {
+                border-radius: 6px;
+                background: #141b26;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                VerticalLayout {
+                    padding: 9px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Quick-Lookup (Enter · Esc)";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: "×";
+                            height: 22px;
+                            clicked => { root.close-quick-lookup(); }
+                        }
+                    }
+
+                    FocusScope {
+                        height: 30px;
+                        forward-focus: quick-lookup-input;
+                        init => { quick-lookup-input.focus(); }
+                        key-pressed(ev) => {
+                            if ev.text == Key.Escape {
+                                root.close-quick-lookup();
+                                return accept;
+                            }
+                            return reject;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            quick-lookup-input := LineEdit {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                placeholder-text: "RSI-Handle oder #UEE-ID...";
+                                text <=> root.quick-lookup-query;
+                                accepted(val) => { root.submit-quick-lookup(val); }
+                            }
+                            Button {
+                                text: root.quick-lookup-loading ? "..." : "Go";
+                                height: 28px;
+                                primary: true;
+                                enabled: !root.quick-lookup-loading;
+                                clicked => { root.submit-quick-lookup(root.quick-lookup-query); }
+                            }
+                        }
+                    }
+
+                    if root.quick-lookup-error != "" : Text {
+                        text: root.quick-lookup-error;
+                        font-size: 11px;
+                        color: #ff8a8a;
+                        wrap: word-wrap;
+                    }
+
+                    if root.quick-lookup-has-result : Rectangle {
+                        border-radius: 4px;
+                        background: root.quick-lookup-is-kos ? #341317 : #1a212e;
+                        border-width: 1px;
+                        border-color: root.quick-lookup-is-kos ? Theme.status-err : #2e3542;
+
+                        VerticalLayout {
+                            padding: 7px;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: space-between;
+                                Text {
+                                    text: root.quick-lookup-handle + "  " + root.quick-lookup-uee-id;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.quick-lookup-standing;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.quick-lookup-is-kos ? #ff8a8a : Theme.accent;
+                                }
+                            }
+                            if root.quick-lookup-is-kos && root.quick-lookup-kos-text != "" : Text {
+                                text: root.quick-lookup-kos-text;
+                                font-size: 11px;
+                                color: #ff8a8a;
+                                wrap: word-wrap;
+                            }
+                            if root.quick-lookup-top-note != "" : Text {
+                                text: root.quick-lookup-top-note;
+                                font-size: 11px;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
                         }
                     }
                 }

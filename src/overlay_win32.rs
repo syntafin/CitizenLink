@@ -103,12 +103,14 @@ pub fn bring_hwnd_to_front(hwnd: isize) {
 #[cfg(not(windows))]
 pub fn bring_hwnd_to_front(_hwnd: isize) {}
 
-/// Applies EAC-safe external overlay Win32 extended styles (`TOPMOST | LAYERED | TOOLWINDOW | NOACTIVATE`).
+/// Applies EAC-safe external overlay Win32 extended styles (`TOPMOST | LAYERED | TOOLWINDOW`).
+/// Clears `WS_EX_NOACTIVATE` only when `allow_activate` is true (e.g. Quick-Lookup autofocus).
 #[cfg(windows)]
-pub fn apply_overlay_styles(
+pub fn apply_overlay_styles_with_focus(
     hwnd: windows_sys::Win32::Foundation::HWND,
     click_through: bool,
     opacity: f32,
+    allow_activate: bool,
 ) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
@@ -119,7 +121,12 @@ pub fn apply_overlay_styles(
 
     unsafe {
         let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as isize;
-        ex_style |= (WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize;
+        ex_style |= (WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW) as isize;
+        if allow_activate {
+            ex_style &= !(WS_EX_NOACTIVATE as isize);
+        } else {
+            ex_style |= WS_EX_NOACTIVATE as isize;
+        }
         if click_through {
             ex_style |= WS_EX_TRANSPARENT as isize;
         } else {
@@ -130,16 +137,24 @@ pub fn apply_overlay_styles(
         let alpha = (opacity.clamp(0.35, 1.0) * 255.0).round() as u8;
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
 
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        let swp_flags = if allow_activate {
+            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED
+        } else {
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
+        };
+
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
     }
+}
+
+/// Applies EAC-safe external overlay Win32 extended styles (`TOPMOST | LAYERED | TOOLWINDOW | NOACTIVATE`).
+#[cfg(windows)]
+pub fn apply_overlay_styles(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    click_through: bool,
+    opacity: f32,
+) {
+    apply_overlay_styles_with_focus(hwnd, click_through, opacity, false);
 }
 
 /// Plays a subtle non-blocking system alert cue unless muted or in DND mode.

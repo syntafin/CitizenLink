@@ -208,6 +208,41 @@ pub struct Config {
     // Globale Hotkeys für Fenster & Aktionen
     #[serde(default)]
     pub hotkeys: HotkeysConfig,
+
+    // RSI Lookup & KoS Watchlist
+    #[serde(default)]
+    pub lookup: LookupConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LookupConfig {
+    /// Opt-in clipboard auto-check while Star Citizen is running (default: false).
+    #[serde(default)]
+    pub clipboard_auto_check: bool,
+    #[serde(default = "default_true")]
+    pub log_trigger_enabled: bool,
+    #[serde(default = "default_true")]
+    pub kos_sound_alert: bool,
+    #[serde(default = "default_true")]
+    pub overlay_show_kos_banner: bool,
+    #[serde(default = "default_hotkey_quick_lookup")]
+    pub hotkey_quick_lookup: String,
+}
+
+fn default_hotkey_quick_lookup() -> String {
+    "Ctrl+Alt+L".to_string()
+}
+
+impl Default for LookupConfig {
+    fn default() -> Self {
+        Self {
+            clipboard_auto_check: false,
+            log_trigger_enabled: true,
+            kos_sound_alert: true,
+            overlay_show_kos_banner: true,
+            hotkey_quick_lookup: default_hotkey_quick_lookup(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -220,6 +255,8 @@ pub struct HotkeysConfig {
     pub open_ledger: String,
     #[serde(default)]
     pub open_groups: String,
+    #[serde(default)]
+    pub open_lookup: String,
     #[serde(default)]
     pub open_settings: String,
     #[serde(default)]
@@ -441,6 +478,7 @@ impl Default for Config {
             sync: CitizenLinkSyncConfig::default(),
             overlay: OverlayConfig::default(),
             hotkeys: HotkeysConfig::default(),
+            lookup: LookupConfig::default(),
         }
     }
 }
@@ -596,6 +634,14 @@ pub fn request_overlay_toggle_interactive() {
 
 pub fn take_overlay_toggle_interactive_request() -> bool {
     take_flag_file("overlay_interactive.req")
+}
+
+pub fn request_overlay_quick_lookup() {
+    write_flag_file("overlay_quick_lookup.req");
+}
+
+pub fn take_overlay_quick_lookup_request() -> bool {
+    take_flag_file("overlay_quick_lookup.req")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -958,6 +1004,7 @@ mod tests {
             sync: CitizenLinkSyncConfig::default(),
             overlay: OverlayConfig::default(),
             hotkeys: HotkeysConfig::default(),
+            lookup: LookupConfig::default(),
         };
         cfg.layout.mark_custom();
 
@@ -1048,5 +1095,15 @@ mod tests {
         wcfg.move_down(WidgetId::Ship);
         assert_eq!(wcfg.enabled[0], WidgetId::Vitals);
         assert_eq!(wcfg.enabled[1], WidgetId::Ship);
+    }
+
+    #[test]
+    fn default_lookup_config_is_opt_in_for_clipboard() {
+        let cfg = LookupConfig::default();
+        assert!(!cfg.clipboard_auto_check);
+        assert!(cfg.log_trigger_enabled);
+        assert!(cfg.kos_sound_alert);
+        assert!(cfg.overlay_show_kos_banner);
+        assert_eq!(cfg.hotkey_quick_lookup, "Ctrl+Alt+L");
     }
 }
