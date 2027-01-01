@@ -69,6 +69,14 @@ export struct SocialSosItem {
     can-claim: bool,
 }
 
+export struct SocialInboxItem {
+    kind: string,
+    kind-label: string,
+    id: string,
+    title: string,
+    subtitle: string,
+}
+
 export component MainWindow inherits Window {
     title: "CitizenLink";
     icon: @image-url("../images/app_icon.png");
@@ -173,8 +181,11 @@ export component MainWindow inherits Window {
     in property <[SocialShipItem]> sync-ships;
     in property <[SocialContractItem]> sync-contracts;
     in property <[SocialSosItem]> sync-sos;
+    in property <[SocialInboxItem]> sync-inbox;
     in property <string> sync-feedback-text: "";
 
+    callback sync-refresh();
+    callback sync-respond-inbox(string, string, bool);
     callback sync-set-status(string);
     callback sync-select-group(string);
     callback sync-join-org-group(string);
@@ -240,7 +251,7 @@ export component MainWindow inherits Window {
                 }
 
                 NavItem {
-                    label: "Gruppe & Freunde";
+                    label: root.sync-inbox.length > 0 ? ("Gruppe & Freunde (" + root.sync-inbox.length + ")") : "Gruppe & Freunde";
                     active: root.active-tab == 3;
                     clicked => { root.active-tab = 3; }
                 }
@@ -2159,6 +2170,10 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Button {
+                                    text: "Aktualisieren";
+                                    clicked => { root.sync-refresh(); }
+                                }
+                                Button {
                                     text: "Overlay umschalten";
                                     clicked => { root.sync-toggle-overlay(); }
                                 }
@@ -2188,6 +2203,70 @@ export component MainWindow inherits Window {
                             text: root.sync-feedback-text;
                             font-size: 11px;
                             color: Theme.accent;
+                        }
+                    }
+
+                    // Pending Friend Requests, Group & Organization Invitations
+                    if root.sync-inbox.length > 0 : Card {
+                        SectionTitle { text: "Offene Anfragen & Einladungen (" + root.sync-inbox.length + ")"; }
+                        for item in root.sync-inbox : Rectangle {
+                            border-radius: 6px;
+                            background: #2b2416;
+                            border-width: 1px;
+                            border-color: Theme.status-warn;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 10px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+                                        Rectangle {
+                                            border-radius: 4px;
+                                            background: #473617;
+                                            height: 18px;
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                Text {
+                                                    text: item.kind-label;
+                                                    font-size: 10px;
+                                                    font-weight: 700;
+                                                    color: Theme.status-warn;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            text: item.title;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Text {
+                                        text: item.subtitle;
+                                        font-size: 11px;
+                                        color: Theme.text-secondary;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        text: item.kind == "friend_request" ? "Annehmen" : "Beitreten";
+                                        primary: true;
+                                        clicked => { root.sync-respond-inbox(item.kind, item.id, true); }
+                                    }
+                                    Button {
+                                        text: "Ablehnen";
+                                        clicked => { root.sync-respond-inbox(item.kind, item.id, false); }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -2338,7 +2417,11 @@ export component MainWindow inherits Window {
                     // Friends list
                     Card {
                         SectionTitle { text: "Freunde (" + root.sync-friends.length + ")"; }
-                        if root.sync-friends.length == 0 : MutedText { text: "Keine Freunde geladen. Kopple deinen CitizenLink-Account in den Sync-Einstellungen."; }
+                        if root.sync-friends.length == 0 : MutedText {
+                            text: root.sync-connected
+                                ? "Noch keine Freunde in deinem CitizenLink-Konto."
+                                : "Nicht verbunden. Prüfe die Sync-Einstellungen oder klicke auf Aktualisieren.";
+                        }
                         for f in root.sync-friends : HorizontalLayout {
                             spacing: 8px;
                             alignment: space-between;

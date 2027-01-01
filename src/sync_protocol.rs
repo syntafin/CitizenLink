@@ -144,6 +144,15 @@ pub struct FriendSummary {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PendingInboxItem {
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GroupOption {
     pub ulid: String,
     pub name: String,
@@ -296,6 +305,8 @@ pub struct SyncUiState {
     #[serde(default)]
     pub groups: Vec<GroupOption>,
     #[serde(default)]
+    pub pending_inbox: Vec<PendingInboxItem>,
+    #[serde(default)]
     pub live_members: Vec<LiveMemberState>,
     #[serde(default)]
     pub board: GroupBoardState,
@@ -343,6 +354,11 @@ pub enum IpcCommand {
     PushEconomyToPayout {
         delta: i64,
         note: String,
+    },
+    RespondInboxItem {
+        kind: String,
+        id: String,
+        accept: bool,
     },
     ToggleOverlay,
     RefreshAll,

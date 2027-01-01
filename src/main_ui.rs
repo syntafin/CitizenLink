@@ -2494,6 +2494,35 @@ pub fn run_main_window(initial_tab: i32) {
     let ipc_client = crate::ipc::IpcClient::start();
     {
         let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_sync_refresh(move || {
+            ipc_c.send(crate::sync_protocol::IpcCommand::RefreshAll);
+            if let Some(w) = weak.upgrade() {
+                w.set_sync_feedback_text("Aktualisiere Freunde, Gruppen & Anfragen...".into());
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_sync_respond_inbox(move |kind, id, accept| {
+            ipc_c.send(crate::sync_protocol::IpcCommand::RespondInboxItem {
+                kind: kind.to_string(),
+                id: id.to_string(),
+                accept,
+            });
+            if let Some(w) = weak.upgrade() {
+                let msg = if accept {
+                    "Anfrage / Einladung wird angenommen..."
+                } else {
+                    "Anfrage / Einladung wird abgelehnt..."
+                };
+                w.set_sync_feedback_text(msg.into());
+            }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
         win.on_sync_set_status(move |status| {
             ipc_c.send(crate::sync_protocol::IpcCommand::SetStatus {
                 manual_status: status.to_string(),
@@ -2671,7 +2700,8 @@ fn apply_sync_state_to_main_window(
     st: &crate::sync_protocol::SyncUiState,
 ) {
     use crate::settings_ui::{
-        SocialContractItem, SocialFriendItem, SocialGroupItem, SocialShipItem, SocialSosItem,
+        SocialContractItem, SocialFriendItem, SocialGroupItem, SocialInboxItem, SocialShipItem,
+        SocialSosItem,
     };
     use crate::sync_protocol::EffectiveStatus;
 
@@ -2728,6 +2758,25 @@ fn apply_sync_state_to_main_window(
         })
         .collect();
     win.set_sync_friends(ModelRc::new(VecModel::from(friends)));
+
+    let inbox_items: Vec<SocialInboxItem> = st
+        .pending_inbox
+        .iter()
+        .map(|item| SocialInboxItem {
+            kind: item.kind.as_str().into(),
+            kind_label: match item.kind.as_str() {
+                "friend_request" => "Freund",
+                "group_invitation" => "Gruppe",
+                "organization_invitation" => "Org",
+                _ => "Hinweis",
+            }
+            .into(),
+            id: item.id.as_str().into(),
+            title: item.title.as_str().into(),
+            subtitle: item.subtitle.as_str().into(),
+        })
+        .collect();
+    win.set_sync_inbox(ModelRc::new(VecModel::from(inbox_items)));
 
     let groups: Vec<SocialGroupItem> = st
         .groups

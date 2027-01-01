@@ -853,6 +853,20 @@ fn main() {
         return;
     }
 
+    #[cfg(target_os = "windows")]
+    let _single_instance_mutex = {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let name: Vec<u16> = "Local\\CitizenLink.TrayDaemon.v1\0".encode_utf16().collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if !handle.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            config::request_main_window_tab(0);
+            return;
+        }
+        handle
+    };
+
     autostart::migrate_legacy_entry();
 
     let force_setup = args.iter().any(|a| a == "--setup");

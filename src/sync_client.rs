@@ -5,8 +5,8 @@ use crate::secret_store;
 use crate::state::PresenceState;
 use crate::sync_protocol::{
     build_telemetry_payload, EffectiveStatus, FriendSummary, GroupBoardState, GroupOption,
-    IpcCommand, QuickPingItem, ReadyCheckState, ShardConsensus, SosAlertItem, SyncUiState,
-    TelemetryPayload,
+    IpcCommand, PendingInboxItem, QuickPingItem, ReadyCheckState, ShardConsensus, SosAlertItem,
+    SyncUiState, TelemetryPayload,
 };
 use crate::telemetry::TelemetrySnapshot;
 use futures_util::{SinkExt, StreamExt};
@@ -117,6 +117,281 @@ struct SessionCredentials {
     rsi_handle: Option<String>,
 }
 
+pub fn normalize_ws_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.ends_with("/ws/v1") {
+        return trimmed.to_string();
+    }
+    if let Some(after_scheme) = trimmed
+        .strip_prefix("wss://")
+        .or_else(|| trimmed.strip_prefix("ws://"))
+    {
+        if !after_scheme.contains('/') {
+            return format!("{trimmed}/ws/v1");
+        }
+    }
+    trimmed.to_string()
+}
+
+fn parse_friends_json(val: &Value) -> Vec<FriendSummary> {
+    val.get("friends")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    Some(FriendSummary {
+                        ulid: item.get("ulid")?.as_str()?.to_string(),
+                        name: item.get("name")?.as_str()?.to_string(),
+                        rsi_handle: item
+                            .get("rsi_handle")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string),
+                        status: EffectiveStatus::Offline,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_groups_json(val: &Value) -> Vec<GroupOption> {
+    let mut groups = Vec::new();
+    if let Some(arr) = val.get("groups").and_then(|v| v.as_array()) {
+        for g in arr {
+            if let (Some(ulid), Some(name)) = (
+                g.get("ulid").and_then(|v| v.as_str()),
+                g.get("name").and_then(|v| v.as_str()),
+            ) {
+                groups.push(GroupOption {
+                    ulid: ulid.to_string(),
+                    name: name.to_string(),
+                    r#type: g
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("friends")
+                        .to_string(),
+                    organization_tag: g
+                        .pointer("/organization/tag")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
+                    joinable: false,
+                    members_count: g
+                        .get("members")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len() as u32)
+                        .unwrap_or(0),
+                });
+            }
+        }
+    }
+    if let Some(arr) = val.get("joinable_org_groups").and_then(|v| v.as_array()) {
+        for g in arr {
+            if let (Some(ulid), Some(name)) = (
+                g.get("ulid").and_then(|v| v.as_str()),
+                g.get("name").and_then(|v| v.as_str()),
+            ) {
+                groups.push(GroupOption {
+                    ulid: ulid.to_string(),
+                    name: name.to_string(),
+                    r#type: "organization".to_string(),
+                    organization_tag: g
+                        .get("organization_tag")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
+                    joinable: true,
+                    members_count: g
+                        .get("members_count")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32,
+                });
+            }
+        }
+    }
+    groups
+}
+
+fn parse_inbox_json(val: &Value) -> Vec<PendingInboxItem> {
+    let mut items = Vec::new();
+    if let Some(arr) = val.get("friend_requests").and_then(|v| v.as_array()) {
+        for req in arr {
+            let id = req
+                .get("id")
+                .and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(ToString::to_string))
+                })
+                .unwrap_or_default();
+            let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !id.is_empty() && !name.is_empty() {
+                let subtitle = req
+                    .get("rsi_handle")
+                    .and_then(|v| v.as_str())
+                    .filter(|h| !h.is_empty())
+                    .map(|h| format!("Freundesanfrage · RSI: {h}"))
+                    .unwrap_or_else(|| "Freundesanfrage".to_string());
+                items.push(PendingInboxItem {
+                    kind: "friend_request".to_string(),
+                    id,
+                    title: name.to_string(),
+                    subtitle,
+                });
+            }
+        }
+    }
+    if let Some(arr) = val.get("group_invitations").and_then(|v| v.as_array()) {
+        for inv in arr {
+            if let (Some(id), Some(name)) = (
+                inv.get("ulid").and_then(|v| v.as_str()),
+                inv.get("group_name").and_then(|v| v.as_str()),
+            ) {
+                let inviter = inv
+                    .get("inviter_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unbekannt");
+                items.push(PendingInboxItem {
+                    kind: "group_invitation".to_string(),
+                    id: id.to_string(),
+                    title: name.to_string(),
+                    subtitle: format!("Eingeladen von {inviter}"),
+                });
+            }
+        }
+    }
+    if let Some(arr) = val
+        .get("organization_invitations")
+        .and_then(|v| v.as_array())
+    {
+        for inv in arr {
+            if let (Some(id), Some(name)) = (
+                inv.get("ulid").and_then(|v| v.as_str()),
+                inv.get("organization_name").and_then(|v| v.as_str()),
+            ) {
+                let tag = inv
+                    .get("organization_tag")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let inviter = inv
+                    .get("inviter_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unbekannt");
+                let title = if tag.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("[{tag}] {name}")
+                };
+                items.push(PendingInboxItem {
+                    kind: "organization_invitation".to_string(),
+                    id: id.to_string(),
+                    title,
+                    subtitle: format!("Eingeladen von {inviter}"),
+                });
+            }
+        }
+    }
+    items
+}
+
+type MetadataRefreshResult = (
+    Result<Vec<FriendSummary>, String>,
+    Result<Vec<GroupOption>, String>,
+    Result<Vec<PendingInboxItem>, String>,
+);
+
+fn fetch_friends_groups_and_inbox(base: &str, token: &str) -> MetadataRefreshResult {
+    let auth = format!("Bearer {}", token.trim());
+
+    let friends = ureq::get(&format!("{base}/api/v1/client/friends"))
+        .set("Authorization", &auth)
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(|e| format!("Freunde: {e}"))
+        .and_then(|r| {
+            r.into_json::<Value>()
+                .map_err(|e| format!("Freunde-JSON: {e}"))
+        })
+        .map(|v| parse_friends_json(&v));
+
+    let groups = ureq::get(&format!("{base}/api/v1/client/groups"))
+        .set("Authorization", &auth)
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(|e| format!("Gruppen: {e}"))
+        .and_then(|r| {
+            r.into_json::<Value>()
+                .map_err(|e| format!("Gruppen-JSON: {e}"))
+        })
+        .map(|v| parse_groups_json(&v));
+
+    let inbox = ureq::get(&format!("{base}/api/v1/client/inbox"))
+        .set("Authorization", &auth)
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(|e| format!("Anfragen: {e}"))
+        .and_then(|r| {
+            r.into_json::<Value>()
+                .map_err(|e| format!("Anfragen-JSON: {e}"))
+        })
+        .map(|v| parse_inbox_json(&v));
+
+    (friends, groups, inbox)
+}
+
+fn spawn_metadata_refresh(
+    base: String,
+    token: String,
+    meta_tx: mpsc::UnboundedSender<MetadataRefreshResult>,
+) {
+    tokio::task::spawn_blocking(move || {
+        let res = fetch_friends_groups_and_inbox(&base, &token);
+        let _ = meta_tx.send(res);
+    });
+}
+
+fn apply_metadata_to_state(
+    g: &mut SyncUiState,
+    res: MetadataRefreshResult,
+    presence_cache: &HashMap<String, EffectiveStatus>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    match res.0 {
+        Ok(mut friends) => {
+            for f in &mut friends {
+                if let Some(s) = presence_cache.get(&f.ulid) {
+                    f.status = *s;
+                }
+            }
+            g.friends = friends;
+        }
+        Err(e) => errors.push(e),
+    }
+    match res.1 {
+        Ok(groups) => {
+            g.groups = groups;
+            g.active_group_name = g.active_group_ulid.as_ref().and_then(|gid| {
+                g.groups
+                    .iter()
+                    .find(|x| &x.ulid == gid)
+                    .map(|x| x.name.clone())
+            });
+        }
+        Err(e) => errors.push(e),
+    }
+    match res.2 {
+        Ok(inbox) => {
+            g.pending_inbox = inbox;
+        }
+        Err(e) => errors.push(e),
+    }
+    errors
+}
+
 /// Tests a CitizenLink client token against `/api/v1/client/me` (used by Settings UI).
 pub fn test_client_connection(webapp_url: &str, token: &str) -> Result<String, String> {
     let base = webapp_url.trim().trim_end_matches('/');
@@ -142,20 +417,25 @@ pub fn test_client_connection(webapp_url: &str, token: &str) -> Result<String, S
         .and_then(|v| v.as_str())
         .map(|h| format!(" (RSI: {h})"))
         .unwrap_or_default();
+    let friends_count = val
+        .get("friend_ulids")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
     let groups_count = val
         .get("groups")
         .and_then(|v| v.as_array())
         .map(|a| a.len())
         .unwrap_or(0);
     Ok(format!(
-        "Verbunden als {name}{rsi} · {groups_count} Gruppe(n)"
+        "Verbunden als {name}{rsi} · {friends_count} Freund(e) · {groups_count} Gruppe(n)"
     ))
 }
 
 fn fetch_session_and_bootstrap(
     cfg: &CitizenLinkSyncConfig,
     token: &str,
-) -> Result<(SessionCredentials, Vec<FriendSummary>, Vec<GroupOption>), String> {
+) -> Result<(SessionCredentials, MetadataRefreshResult), String> {
     let base = cfg.webapp_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("Keine WebApp-URL konfiguriert".to_string());
@@ -183,14 +463,14 @@ fn fetch_session_and_bootstrap(
         .unwrap_or(900);
 
     let ws_url = if !cfg.ws_url.trim().is_empty() {
-        cfg.ws_url.trim().to_string()
+        normalize_ws_url(&cfg.ws_url)
     } else if let Some(u) = jwt_resp
         .get("ws_url")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        u.to_string()
+        normalize_ws_url(u)
     } else {
         "wss://srv.citizenlink.space/ws/v1".to_string()
     };
@@ -219,99 +499,7 @@ fn fetch_session_and_bootstrap(
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
 
-    let friends_resp: Value = ureq::get(&format!("{base}/api/v1/client/friends"))
-        .set("Authorization", &auth)
-        .set("Accept", "application/json")
-        .timeout(Duration::from_secs(10))
-        .call()
-        .ok()
-        .and_then(|r| r.into_json().ok())
-        .unwrap_or_else(|| json!({ "friends": [] }));
-
-    let friends = friends_resp
-        .get("friends")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    Some(FriendSummary {
-                        ulid: item.get("ulid")?.as_str()?.to_string(),
-                        name: item.get("name")?.as_str()?.to_string(),
-                        rsi_handle: item
-                            .get("rsi_handle")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string),
-                        status: EffectiveStatus::Offline,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let groups_resp: Value = ureq::get(&format!("{base}/api/v1/client/groups"))
-        .set("Authorization", &auth)
-        .set("Accept", "application/json")
-        .timeout(Duration::from_secs(10))
-        .call()
-        .ok()
-        .and_then(|r| r.into_json().ok())
-        .unwrap_or_else(|| json!({ "groups": [], "joinable_org_groups": [] }));
-
-    let mut groups = Vec::new();
-    if let Some(arr) = groups_resp.get("groups").and_then(|v| v.as_array()) {
-        for g in arr {
-            if let (Some(ulid), Some(name)) = (
-                g.get("ulid").and_then(|v| v.as_str()),
-                g.get("name").and_then(|v| v.as_str()),
-            ) {
-                groups.push(GroupOption {
-                    ulid: ulid.to_string(),
-                    name: name.to_string(),
-                    r#type: g
-                        .get("type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("friends")
-                        .to_string(),
-                    organization_tag: g
-                        .pointer("/organization/tag")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string),
-                    joinable: false,
-                    members_count: g
-                        .get("members")
-                        .and_then(|v| v.as_array())
-                        .map(|a| a.len() as u32)
-                        .unwrap_or(0),
-                });
-            }
-        }
-    }
-    if let Some(arr) = groups_resp
-        .get("joinable_org_groups")
-        .and_then(|v| v.as_array())
-    {
-        for g in arr {
-            if let (Some(ulid), Some(name)) = (
-                g.get("ulid").and_then(|v| v.as_str()),
-                g.get("name").and_then(|v| v.as_str()),
-            ) {
-                groups.push(GroupOption {
-                    ulid: ulid.to_string(),
-                    name: name.to_string(),
-                    r#type: "organization".to_string(),
-                    organization_tag: g
-                        .get("organization_tag")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string),
-                    joinable: true,
-                    members_count: g
-                        .get("members_count")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as u32,
-                });
-            }
-        }
-    }
+    let meta = fetch_friends_groups_and_inbox(base, token);
 
     Ok((
         SessionCredentials {
@@ -322,8 +510,7 @@ fn fetch_session_and_bootstrap(
             user_name,
             rsi_handle,
         },
-        friends,
-        groups,
+        meta,
     ))
 }
 
@@ -331,7 +518,7 @@ async fn run_sync_loop(
     state_tx: watch::Sender<SyncUiState>,
     mut feed_rx: mpsc::UnboundedReceiver<SyncFeedEvent>,
     mut cmd_rx: mpsc::UnboundedReceiver<IpcCommand>,
-    cmd_tx: mpsc::UnboundedSender<IpcCommand>,
+    _cmd_tx: mpsc::UnboundedSender<IpcCommand>,
     overlay_toggle_flag: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -390,7 +577,7 @@ async fn run_sync_loop(
         })
         .await;
 
-        let (creds, friends, groups) = match boot {
+        let (creds, meta) = match boot {
             Ok(Ok(res)) => {
                 backoff_secs = 2;
                 res
@@ -402,9 +589,30 @@ async fn run_sync_loop(
                     g.status_message = err;
                 }
                 publish(&shared_state, &state_tx);
-                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                backoff_secs = (backoff_secs * 2).min(30);
-                cfg = Config::load(&resolve_config_path()).sync;
+                tokio::select! {
+                    ev = feed_rx.recv() => {
+                        if let Some(SyncFeedEvent::ConfigReloaded) = ev {
+                            cfg = Config::load(&resolve_config_path()).sync;
+                            backoff_secs = 2;
+                        }
+                    }
+                    cmd = cmd_rx.recv() => {
+                        match cmd {
+                            Some(IpcCommand::ToggleOverlay) => {
+                                overlay_toggle_flag.store(true, Ordering::SeqCst);
+                            }
+                            Some(IpcCommand::RefreshAll) => {
+                                cfg = Config::load(&resolve_config_path()).sync;
+                                backoff_secs = 2;
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
+                        backoff_secs = (backoff_secs * 2).min(30);
+                        cfg = Config::load(&resolve_config_path()).sync;
+                    }
+                }
                 continue;
             }
             Err(_) => {
@@ -413,35 +621,60 @@ async fn run_sync_loop(
             }
         };
 
-        if let Ok(mut g) = shared_state.lock() {
+        let mut presence_cache: HashMap<String, EffectiveStatus> = HashMap::new();
+        let meta_errors = if let Ok(mut g) = shared_state.lock() {
             g.configured = true;
             g.user_ulid = Some(creds.user_ulid.clone());
             g.user_name = Some(creds.user_name.clone());
             g.rsi_handle = creds.rsi_handle.clone();
-            g.friends = friends;
-            g.groups = groups;
             g.manual_status = cfg.manual_status.clone();
             g.active_group_ulid = cfg.active_group_ulid.clone();
-            g.active_group_name = g.active_group_ulid.as_ref().and_then(|gid| {
-                g.groups
-                    .iter()
-                    .find(|x| &x.ulid == gid)
-                    .map(|x| x.name.clone())
-            });
-            g.status_message = "Verbinde mit Echtzeit-Server...".to_string();
-        }
+            let errs = apply_metadata_to_state(&mut g, meta, &presence_cache);
+            g.status_message = if errs.is_empty() {
+                "Verbinde mit Echtzeit-Server...".to_string()
+            } else {
+                format!("Verbinde... (Abruf-Warnung: {})", errs.join(" · "))
+            };
+            errs
+        } else {
+            Vec::new()
+        };
         publish(&shared_state, &state_tx);
 
-        let Ok((ws_stream, _)) = connect_async(&creds.ws_url).await else {
-            if let Ok(mut g) = shared_state.lock() {
-                g.connected = false;
-                g.status_message = format!("WebSocket nicht erreichbar ({})", creds.ws_url);
+        let ws_stream = match connect_async(&creds.ws_url).await {
+            Ok((stream, _)) => stream,
+            Err(err) => {
+                if let Ok(mut g) = shared_state.lock() {
+                    g.connected = false;
+                    g.status_message = format!("WebSocket-Fehler ({}): {err}", creds.ws_url);
+                }
+                publish(&shared_state, &state_tx);
+                tokio::select! {
+                    ev = feed_rx.recv() => {
+                        if let Some(SyncFeedEvent::ConfigReloaded) = ev {
+                            cfg = Config::load(&resolve_config_path()).sync;
+                            backoff_secs = 2;
+                        }
+                    }
+                    cmd = cmd_rx.recv() => {
+                        match cmd {
+                            Some(IpcCommand::ToggleOverlay) => {
+                                overlay_toggle_flag.store(true, Ordering::SeqCst);
+                            }
+                            Some(IpcCommand::RefreshAll) => {
+                                cfg = Config::load(&resolve_config_path()).sync;
+                                backoff_secs = 2;
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
+                        backoff_secs = (backoff_secs * 2).min(30);
+                        cfg = Config::load(&resolve_config_path()).sync;
+                    }
+                }
+                continue;
             }
-            publish(&shared_state, &state_tx);
-            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-            backoff_secs = (backoff_secs * 2).min(30);
-            cfg = Config::load(&resolve_config_path()).sync;
-            continue;
         };
 
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
@@ -460,14 +693,17 @@ async fn run_sync_loop(
             continue;
         }
 
+        let (meta_tx, mut meta_rx) = mpsc::unbounded_channel::<MetadataRefreshResult>();
         let mut last_tel_sent = Instant::now() - Duration::from_secs(5);
         let mut last_tel_sig = String::new();
         let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
         let mut status_interval = tokio::time::interval(Duration::from_secs(10));
+        let mut meta_interval = tokio::time::interval(Duration::from_secs(60));
+        meta_interval.tick().await;
         let refresh_at =
             Instant::now() + Duration::from_secs(creds.ttl_seconds.saturating_sub(60).max(60));
         let mut should_reconnect = false;
-        let mut presence_cache: HashMap<String, EffectiveStatus> = HashMap::new();
+        let webapp_base = cfg.webapp_url.trim().trim_end_matches('/').to_string();
 
         while !shutdown.load(Ordering::SeqCst) && !should_reconnect {
             if Instant::now() >= refresh_at {
@@ -494,7 +730,11 @@ async fn run_sync_loop(
                                         }
                                         if let Ok(mut g) = shared_state.lock() {
                                             g.connected = true;
-                                            g.status_message = "Verbunden".to_string();
+                                            g.status_message = if meta_errors.is_empty() {
+                                                "Verbunden".to_string()
+                                            } else {
+                                                format!("Verbunden (Warnung: {})", meta_errors.join(" · "))
+                                            };
                                             for f in &mut g.friends {
                                                 if let Some(s) = presence_cache.get(&f.ulid) {
                                                     f.status = *s;
@@ -518,6 +758,38 @@ async fn run_sync_loop(
                                             });
                                             let _ = ws_tx.send(Message::Text(frame.to_string().into())).await;
                                         }
+                                    }
+                                    "presence.batch" => {
+                                        if let Some(items) = msg.get("items").and_then(|v| v.as_array()) {
+                                            for item in items {
+                                                if let (Some(u), Some(s)) = (
+                                                    item.get("user_ulid").and_then(|v| v.as_str()),
+                                                    item.get("status").and_then(|v| serde_json::from_value::<EffectiveStatus>(v.clone()).ok()),
+                                                ) {
+                                                    presence_cache.insert(u.to_string(), s);
+                                                }
+                                            }
+                                            if let Ok(mut g) = shared_state.lock() {
+                                                for f in &mut g.friends {
+                                                    if let Some(s) = presence_cache.get(&f.ulid) {
+                                                        f.status = *s;
+                                                    }
+                                                }
+                                                for m in &mut g.live_members {
+                                                    if let Some(s) = presence_cache.get(&m.user_ulid) {
+                                                        m.status = *s;
+                                                    }
+                                                }
+                                            }
+                                            publish(&shared_state, &state_tx);
+                                        }
+                                    }
+                                    "friendships.changed" | "group.membership_changed" | "inbox.updated" => {
+                                        spawn_metadata_refresh(
+                                            webapp_base.clone(),
+                                            token_str.clone(),
+                                            meta_tx.clone(),
+                                        );
                                     }
                                     "presence.updated" => {
                                         if let (Some(u), Some(s)) = (
@@ -821,7 +1093,7 @@ async fn run_sync_loop(
                             IpcCommand::JoinOrgGroup { group_ulid } => {
                                 let base = cfg.webapp_url.trim().trim_end_matches('/').to_string();
                                 let tok = token_str.clone();
-                                let tx_refresh = cmd_tx.clone();
+                                let tx_refresh = meta_tx.clone();
                                 tokio::task::spawn_blocking(move || {
                                     let auth = format!("Bearer {}", tok.trim());
                                     let res = ureq::post(&format!(
@@ -832,8 +1104,62 @@ async fn run_sync_loop(
                                     .timeout(Duration::from_secs(8))
                                     .call();
                                     if res.is_ok() {
-                                        let _ = tx_refresh.send(IpcCommand::RefreshAll);
+                                        let _ = tx_refresh.send(fetch_friends_groups_and_inbox(&base, &tok));
                                     }
+                                });
+                            }
+                            IpcCommand::RespondInboxItem { kind, id, accept } => {
+                                let base = cfg.webapp_url.trim().trim_end_matches('/').to_string();
+                                let tok = token_str.clone();
+                                let tx_refresh = meta_tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let auth = format!("Bearer {}", tok.trim());
+                                    let _ = match (kind.as_str(), accept) {
+                                        ("friend_request", true) => ureq::post(&format!(
+                                            "{base}/api/v1/client/friends/requests/{id}/accept"
+                                        ))
+                                        .set("Authorization", &auth)
+                                        .set("Accept", "application/json")
+                                        .timeout(Duration::from_secs(8))
+                                        .call(),
+                                        ("friend_request", false) => ureq::delete(&format!(
+                                            "{base}/api/v1/client/friends/requests/{id}"
+                                        ))
+                                        .set("Authorization", &auth)
+                                        .set("Accept", "application/json")
+                                        .timeout(Duration::from_secs(8))
+                                        .call(),
+                                        ("group_invitation", true) => ureq::post(&format!(
+                                            "{base}/api/v1/client/groups/invitations/{id}/accept"
+                                        ))
+                                        .set("Authorization", &auth)
+                                        .set("Accept", "application/json")
+                                        .timeout(Duration::from_secs(8))
+                                        .call(),
+                                        ("group_invitation", false) => ureq::post(&format!(
+                                            "{base}/api/v1/client/groups/invitations/{id}/decline"
+                                        ))
+                                        .set("Authorization", &auth)
+                                        .set("Accept", "application/json")
+                                        .timeout(Duration::from_secs(8))
+                                        .call(),
+                                        ("organization_invitation", true) => ureq::post(&format!(
+                                            "{base}/api/v1/client/organizations/invitations/{id}/accept"
+                                        ))
+                                        .set("Authorization", &auth)
+                                        .set("Accept", "application/json")
+                                        .timeout(Duration::from_secs(8))
+                                        .call(),
+                                        ("organization_invitation", false) => ureq::post(&format!(
+                                            "{base}/api/v1/client/organizations/invitations/{id}/decline"
+                                        ))
+                                        .set("Authorization", &auth)
+                                        .set("Accept", "application/json")
+                                        .timeout(Duration::from_secs(8))
+                                        .call(),
+                                        _ => return,
+                                    };
+                                    let _ = tx_refresh.send(fetch_friends_groups_and_inbox(&base, &tok));
                                 });
                             }
                             rest_cmd => {
@@ -846,6 +1172,26 @@ async fn run_sync_loop(
                             }
                         }
                     }
+                }
+                Some(meta_res) = meta_rx.recv() => {
+                    if let Ok(mut g) = shared_state.lock() {
+                        let errs = apply_metadata_to_state(&mut g, meta_res, &presence_cache);
+                        if g.connected {
+                            g.status_message = if errs.is_empty() {
+                                "Verbunden".to_string()
+                            } else {
+                                format!("Verbunden (Warnung: {})", errs.join(" · "))
+                            };
+                        }
+                    }
+                    publish(&shared_state, &state_tx);
+                }
+                _ = meta_interval.tick() => {
+                    spawn_metadata_refresh(
+                        webapp_base.clone(),
+                        token_str.clone(),
+                        meta_tx.clone(),
+                    );
                 }
                 _ = ping_interval.tick() => {
                     let frame = json!({ "type": "ping", "ts": chrono::Utc::now().timestamp_millis() });
@@ -975,4 +1321,67 @@ fn is_windows_idle(auto_away_minutes: u32) -> bool {
 #[cfg(not(target_os = "windows"))]
 fn is_windows_idle(_auto_away_minutes: u32) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_ws_url_appends_ws_v1_when_missing_path() {
+        assert_eq!(
+            normalize_ws_url("wss://srv.citizenlink.space"),
+            "wss://srv.citizenlink.space/ws/v1"
+        );
+        assert_eq!(
+            normalize_ws_url("wss://srv.citizenlink.space/"),
+            "wss://srv.citizenlink.space/ws/v1"
+        );
+        assert_eq!(
+            normalize_ws_url("ws://127.0.0.1:8090"),
+            "ws://127.0.0.1:8090/ws/v1"
+        );
+        assert_eq!(
+            normalize_ws_url("wss://srv.citizenlink.space/ws/v1/"),
+            "wss://srv.citizenlink.space/ws/v1"
+        );
+        assert_eq!(
+            normalize_ws_url("wss://srv.citizenlink.space/custom/ws"),
+            "wss://srv.citizenlink.space/custom/ws"
+        );
+    }
+
+    #[test]
+    fn parses_friends_and_inbox_payloads() {
+        let friends_val = json!({
+            "friends": [
+                { "ulid": "01FRIEND000000000000000001", "name": "Pilot A", "rsi_handle": "PilotA" },
+                { "ulid": "01FRIEND000000000000000002", "name": "Pilot B", "rsi_handle": null }
+            ]
+        });
+        let friends = parse_friends_json(&friends_val);
+        assert_eq!(friends.len(), 2);
+        assert_eq!(friends[0].name, "Pilot A");
+        assert_eq!(friends[0].rsi_handle.as_deref(), Some("PilotA"));
+        assert_eq!(friends[1].rsi_handle, None);
+
+        let inbox_val = json!({
+            "friend_requests": [
+                { "id": 42, "name": "Wingman", "rsi_handle": "Wingman_SC" }
+            ],
+            "group_invitations": [
+                { "ulid": "01GINV00000000000000000001", "group_name": "Stanton Salvage", "inviter_name": "Cap" }
+            ],
+            "organization_invitations": [
+                { "ulid": "01OINV00000000000000000001", "organization_name": "Vanguard", "organization_tag": "VNG", "inviter_name": "Admiral" }
+            ]
+        });
+        let inbox = parse_inbox_json(&inbox_val);
+        assert_eq!(inbox.len(), 3);
+        assert_eq!(inbox[0].kind, "friend_request");
+        assert_eq!(inbox[0].id, "42");
+        assert_eq!(inbox[1].kind, "group_invitation");
+        assert_eq!(inbox[2].kind, "organization_invitation");
+        assert_eq!(inbox[2].title, "[VNG] Vanguard");
+    }
 }

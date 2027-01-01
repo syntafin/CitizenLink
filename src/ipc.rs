@@ -187,11 +187,27 @@ impl IpcClient {
 
             loop {
                 let Some(info) = read_endpoint_info() else {
+                    if let Ok(mut g) = latest_bg.lock() {
+                        let msg = "Hintergrunddienst (Tray) nicht erreichbar. Bitte CitizenLink über das Tray starten.";
+                        if g.connected || g.status_message != msg {
+                            g.connected = false;
+                            g.status_message = msg.to_string();
+                            g.revision = g.revision.wrapping_add(1);
+                        }
+                    }
                     thread::sleep(Duration::from_secs(1));
                     continue;
                 };
                 let addr = format!("127.0.0.1:{}", info.port);
                 let Ok(mut stream) = TcpStream::connect(&addr) else {
+                    if let Ok(mut g) = latest_bg.lock() {
+                        let msg = "Hintergrunddienst (Tray) nicht erreichbar. Bitte CitizenLink über das Tray starten.";
+                        if g.connected || g.status_message != msg {
+                            g.connected = false;
+                            g.status_message = msg.to_string();
+                            g.revision = g.revision.wrapping_add(1);
+                        }
+                    }
                     thread::sleep(Duration::from_secs(1));
                     continue;
                 };
