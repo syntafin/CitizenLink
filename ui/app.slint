@@ -185,7 +185,7 @@ export component SettingsWindow inherits Window {
     min-height: 560px;
 
     in property <UiTexts> tr;
-    in-out property <int> active-tab: 6; // 6=Dashboard, 5=Blueprints, 0=Layout, 1=Telemetry, 2=Privacy, 4=Alerts, 3=General
+    in-out property <int> active-tab: 3; // 3=General, 0=Layout, 1=Telemetry, 6=Widgets, 2=Privacy, 4=Alerts, 5=Blueprints, 8=Sync (WIP), 7=About/Updates
     in property <string> error-message;
     in property <string> status-message;
     in property <string> app-version;
@@ -450,19 +450,24 @@ export component SettingsWindow inherits Window {
                     }
 
                     NavItem {
+                        label: root.tr.nav-general;
+                        active: root.active-tab == 3;
+                        clicked => { root.active-tab = 3; }
+                    }
+                    NavItem {
                         label: root.tr.nav-layout;
                         active: root.active-tab == 0;
                         clicked => { root.active-tab = 0; }
                     }
                     NavItem {
-                        label: root.tr.nav-widgets;
-                        active: root.active-tab == 6;
-                        clicked => { root.active-tab = 6; }
-                    }
-                    NavItem {
                         label: root.tr.nav-telemetry;
                         active: root.active-tab == 1;
                         clicked => { root.active-tab = 1; }
+                    }
+                    NavItem {
+                        label: root.tr.nav-widgets;
+                        active: root.active-tab == 6;
+                        clicked => { root.active-tab = 6; }
                     }
                     NavItem {
                         label: root.tr.nav-privacy;
@@ -480,9 +485,14 @@ export component SettingsWindow inherits Window {
                         clicked => { root.active-tab = 5; }
                     }
                     NavItem {
-                        label: root.tr.nav-general;
-                        active: root.active-tab == 3;
-                        clicked => { root.active-tab = 3; }
+                        label: root.tr.nav-sync;
+                        active: root.active-tab == 8;
+                        clicked => { root.active-tab = 8; }
+                    }
+                    NavItem {
+                        label: root.tr.nav-about;
+                        active: root.active-tab == 7;
+                        clicked => { root.active-tab = 7; }
                     }
                 }
             }
@@ -1071,6 +1081,57 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
+                    }
+
+                    // TAB 8: Synchronisation (WIP)
+                    if root.active-tab == 8 : VerticalLayout {
+                        spacing: 16px;
+
+                        Card {
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+
+                                SectionTitle {
+                                    text: root.tr.sync-wip-title;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    height: 22px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 4px;
+                                    background: #33291a;
+                                    border-width: 1px;
+                                    border-color: Theme.status-warn;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: root.tr.sync-wip-badge;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            color: Theme.status-warn;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            MutedText { text: root.tr.sync-wip-desc; }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            MutedText { text: root.tr.sync-wip-details; }
+                        }
+                    }
+
+                    // TAB 7: Über / Updates
+                    if root.active-tab == 7 : VerticalLayout {
+                        spacing: 16px;
 
                         // About & License card (GPLv3 + Made with Slint)
                         Card {

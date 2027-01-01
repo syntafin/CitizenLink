@@ -1944,7 +1944,6 @@ fn sync_main_window(
     icons: &IconCache,
 ) {
     let lang = Language::from_config_str(&st.config.language);
-    let tr = lang.strings();
     let lid = lang_id(lang);
     let lang_changed = st.bp_last_lang != Some(lid);
     st.bp_last_lang = Some(lid);
@@ -1958,32 +1957,58 @@ fn sync_main_window(
         None
     };
 
-    // Telemetry status pill
+    // Concise, steady telemetry status label (no flickering with Game.log fallback text)
     let (tel_text, tel_level) = if !st.config.use_telemetry {
-        (tr.tray_telemetry_log_fallback.to_string(), 0)
+        (
+            match lang {
+                Language::De => "Deaktiviert",
+                Language::Fr => "Désactivé",
+                Language::En => "Disabled",
+            },
+            0,
+        )
     } else {
         match st.telemetry.connection_state() {
-            TelemetryConnectionState::Connected => (tr.tray_telemetry_connected.to_string(), 1),
-            TelemetryConnectionState::Connecting => (
+            TelemetryConnectionState::Connected => (
                 match lang {
-                    Language::De => "Telemetrie: Verbinde...",
-                    Language::Fr => "Télémétrie : Connexion...",
-                    Language::En => "Telemetry: Connecting...",
-                }
-                .to_string(),
-                2,
+                    Language::De => "Verbunden",
+                    Language::Fr => "Connecté",
+                    Language::En => "Connected",
+                },
+                1,
             ),
-            TelemetryConnectionState::Unauthenticated => (tr.tray_telemetry_unauth.to_string(), 3),
+            TelemetryConnectionState::Disabled => (
+                match lang {
+                    Language::De => "Deaktiviert",
+                    Language::Fr => "Désactivé",
+                    Language::En => "Disabled",
+                },
+                0,
+            ),
+            TelemetryConnectionState::Unauthenticated => (
+                match lang {
+                    Language::De => "Passphrase ungültig",
+                    Language::Fr => "Phrase secrète invalide",
+                    Language::En => "Invalid passphrase",
+                },
+                3,
+            ),
             TelemetryConnectionState::MissingPassphrase => (
                 match lang {
-                    Language::De => "Keine Passphrase",
+                    Language::De => "Passphrase fehlt",
                     Language::Fr => "Sans phrase secrète",
                     Language::En => "No passphrase",
-                }
-                .to_string(),
+                },
                 2,
             ),
-            _ => (tr.tray_telemetry_log_fallback.to_string(), 0),
+            TelemetryConnectionState::Connecting | TelemetryConnectionState::Disconnected => (
+                match lang {
+                    Language::De => "Verbinde...",
+                    Language::Fr => "Connexion...",
+                    Language::En => "Connecting...",
+                },
+                2,
+            ),
         }
     };
     win.set_telemetry_status_text(tel_text.into());

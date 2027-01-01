@@ -655,7 +655,7 @@ fn main() {
         let tab = args
             .get(pos + 1)
             .and_then(|s| s.parse::<i32>().ok())
-            .unwrap_or(0);
+            .unwrap_or(3);
         let saved = settings_ui::run_settings_window_on_tab(tab);
         if saved {
             config::request_config_reload();

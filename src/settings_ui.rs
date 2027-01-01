@@ -675,6 +675,37 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         }
         .into(),
         nav_general: tr.settings_tab_general.into(),
+        nav_sync: match lang {
+            Language::De => "Synchronisation (WIP)",
+            Language::Fr => "Synchronisation (WIP)",
+            Language::En => "Synchronization (WIP)",
+        }
+        .into(),
+        nav_about: match lang {
+            Language::De => "Über / Updates",
+            Language::Fr => "À propos / Mises à jour",
+            Language::En => "About / Updates",
+        }
+        .into(),
+        sync_wip_title: match lang {
+            Language::De => "Synchronisation & Gruppenfunktionen",
+            Language::Fr => "Synchronisation & Fonctions de groupe",
+            Language::En => "Synchronization & Group Features",
+        }
+        .into(),
+        sync_wip_badge: "WIP".into(),
+        sync_wip_desc: match lang {
+            Language::De => "Geplantes Feature (in Arbeit): Echtzeit-Austausch von Daten mit anderen CitizenLink-Nutzern und Gruppenfunktionen.",
+            Language::Fr => "Fonctionnalité prévue (en cours) : partage de données en temps réel avec d'autres utilisateurs CitizenLink et fonctions de groupe.",
+            Language::En => "Planned feature (work in progress): real-time data sharing with other CitizenLink users and group features.",
+        }
+        .into(),
+        sync_wip_details: match lang {
+            Language::De => "Dieser Bereich dient aktuell als Platzhalter. Konkrete Optionen und Verbindungs-Einstellungen folgen in einer kommenden Version.",
+            Language::Fr => "Cette section est actuellement un espace réservé. Les options de configuration suivront dans une prochaine version.",
+            Language::En => "This section is currently a placeholder. Configuration options and group sync settings will follow in a future release.",
+        }
+        .into(),
         btn_defaults: tr.settings_reset.into(),
         btn_close: btn_close.into(),
         btn_save: btn_save.into(),
@@ -2520,7 +2551,7 @@ fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCa
 
 /// Öffnet das Einstellungsfenster. Gibt `true` zurück, wenn gespeichert wurde.
 pub fn run_settings_window() -> bool {
-    run_settings_window_on_tab(0)
+    run_settings_window_on_tab(3)
 }
 
 /// Öffnet das Einstellungsfenster direkt auf einem bestimmten Tab.
