@@ -57,12 +57,19 @@ export struct BlueprintHistoryItem {
 export struct LedgerSummaryData {
     has-data: bool,
     telemetry-ready: bool,
+    scope-label: string,
+    has-selected-session: bool,
+    selected-session-label: string,
     current-balance-text: string,
+    wallet-balance-text: string,
     net-delta-text: string,
+    net-value-text: string,
     net-positive: bool,
     net-negative: bool,
     total-income-text: string,
+    income-value-text: string,
     total-expense-text: string,
+    expense-value-text: string,
     has-offline-delta: bool,
     offline-delta-text: string,
     session-count-text: string,
@@ -78,6 +85,8 @@ export struct LedgerSummaryData {
 }
 
 export struct LedgerSessionItem {
+    id: string,
+    selected: bool,
     date-label: string,
     duration-label: string,
     is-live: bool,
@@ -96,6 +105,8 @@ export struct LedgerSessionItem {
 
 export struct LedgerTransactionItem {
     delta-text: string,
+    short-delta-text: string,
+    short-time-text: string,
     is-income: bool,
     balance-after-text: string,
     context-text: string,
@@ -570,6 +581,14 @@ export struct UiTexts {
     ledger-tx-income: string,
     ledger-tx-expense: string,
     ledger-tx-empty: string,
+    ledger-hero-diff-session: string,
+    ledger-hero-diff-period: string,
+    ledger-wallet-label: string,
+    ledger-recent-title: string,
+    ledger-reset-short: string,
+    ledger-reset-confirm-short: string,
+    ledger-clear-selection: string,
+    ledger-sessions-hint: string,
 }
 
 export component Card inherits Rectangle {

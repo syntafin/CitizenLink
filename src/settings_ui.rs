@@ -1362,6 +1362,54 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "No individual balance changes recorded for this filter yet.",
         }
         .into(),
+        ledger_hero_diff_session: match lang {
+            Language::De => "SITZUNGS-BILANZ (DIFFERENZ)",
+            Language::Fr => "BILAN DE SESSION (DIFFÉRENCE)",
+            Language::En => "SESSION BALANCE (DIFFERENCE)",
+        }
+        .into(),
+        ledger_hero_diff_period: match lang {
+            Language::De => "BILANZ (DIFFERENZ)",
+            Language::Fr => "BILAN (DIFFÉRENCE)",
+            Language::En => "BALANCE (DIFFERENCE)",
+        }
+        .into(),
+        ledger_wallet_label: match lang {
+            Language::De => "WALLET / KONTOSTAND",
+            Language::Fr => "SOLDE DU COMPTE",
+            Language::En => "WALLET",
+        }
+        .into(),
+        ledger_recent_title: match lang {
+            Language::De => "BUCHUNGEN",
+            Language::Fr => "OPÉRATIONS",
+            Language::En => "RECENT",
+        }
+        .into(),
+        ledger_reset_short: match lang {
+            Language::De => "RESET",
+            Language::Fr => "RESET",
+            Language::En => "RESET",
+        }
+        .into(),
+        ledger_reset_confirm_short: match lang {
+            Language::De => "LÖSCHEN?",
+            Language::Fr => "EFFACER ?",
+            Language::En => "CONFIRM?",
+        }
+        .into(),
+        ledger_clear_selection: match lang {
+            Language::De => "Alle anzeigen",
+            Language::Fr => "Tout afficher",
+            Language::En => "Show all",
+        }
+        .into(),
+        ledger_sessions_hint: match lang {
+            Language::De => "Klicke eine Sitzung an, um deren Bilanz, Buchungen und Verlauf zu fokussieren.",
+            Language::Fr => "Cliquez sur une session pour afficher son bilan, ses transactions et son graphique.",
+            Language::En => "Click a session to inspect its balance, transactions, and chart.",
+        }
+        .into(),
         nav_widgets: match lang {
             Language::De => "Dashboard & Widgets",
             Language::Fr => "Tableau de bord & Widgets",

@@ -807,6 +807,30 @@ fn format_signed_auec(value: i64) -> String {
     }
 }
 
+fn format_spaced_signed_num(value: i64) -> String {
+    if value > 0 {
+        format!("+ {}", format_thousands(value))
+    } else if value < 0 {
+        format!("- {}", format_thousands(value.unsigned_abs() as i64))
+    } else {
+        "± 0".to_string()
+    }
+}
+
+fn format_short_time(ts_unix: i64, same_day: bool, lang: Language) -> String {
+    let Some(dt_utc) = DateTime::from_timestamp(ts_unix, 0) else {
+        return String::new();
+    };
+    let local: DateTime<Local> = dt_utc.with_timezone(&Local);
+    if same_day {
+        local.format("%H:%M").to_string()
+    } else if matches!(lang, Language::En) {
+        local.format("%m-%d %H:%M").to_string()
+    } else {
+        local.format("%d.%m. %H:%M").to_string()
+    }
+}
+
 fn format_duration_compact(secs: i64) -> String {
     let s = secs.max(0);
     let h = s / 3600;
@@ -918,79 +942,134 @@ fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
         return;
     }
 
-    let total_income: i64 = filtered
+    let active_selected_sess = st
+        .ledger_selected_session_id
+        .as_deref()
+        .and_then(|sel_id| filtered.iter().copied().find(|s| s.id == sel_id));
+    let view_sessions: Vec<&EconomySession> = if let Some(s) = active_selected_sess {
+        vec![s]
+    } else {
+        filtered.clone()
+    };
+
+    let total_income: i64 = view_sessions
         .iter()
         .map(|s| s.total_income)
         .fold(0i64, i64::saturating_add);
-    let total_expense: i64 = filtered
+    let total_expense: i64 = view_sessions
         .iter()
         .map(|s| s.total_expense)
         .fold(0i64, i64::saturating_add);
     let net_delta = total_income.saturating_sub(total_expense);
-    let offline_sum: i64 = filtered
+    let offline_sum: i64 = view_sessions
         .iter()
         .filter_map(|s| s.offline_delta)
         .fold(0i64, i64::saturating_add);
-    let current_balance = filtered
+    let wallet_balance = view_sessions
         .last()
+        .or_else(|| filtered.last())
         .or_else(|| all_env_sessions.last())
         .map(|s| s.end_balance)
         .unwrap_or(0);
 
-    let single_detail = matches!(st.ledger_timeframe, LedgerTimeframe::CurrentSession)
-        || filtered.len() == 1;
-    let points = build_chart_points(&filtered, single_detail);
+    let single_detail = view_sessions.len() == 1;
+    let total_view_tx: usize = view_sessions.iter().map(|s| s.transactions.len()).sum();
+    let chart_uses_tx_detail = single_detail || (total_view_tx > 0 && total_view_tx <= 60);
+    let points = build_chart_points(&view_sessions, single_detail);
     let chart = render_wealth_chart(&points, lang);
 
-    let (chart_title, chart_subtitle) = match (single_detail, lang) {
-        (true, Language::De) => (
-            "Vermögensverlauf (Session)",
-            "Einzelne Kontostandsänderungen dieser Session",
+    let (chart_title, chart_subtitle) = match (single_detail, chart_uses_tx_detail, lang) {
+        (true, _, Language::De) => (
+            "Guthaben-Entwicklung (Sitzung)",
+            "Verlauf der Kontostandsänderungen in dieser Sitzung",
         ),
-        (true, Language::Fr) => (
+        (true, _, Language::Fr) => (
             "Évolution du solde (Session)",
-            "Variations individuelles du solde sur cette session",
+            "Variations du solde durant cette session",
         ),
-        (true, Language::En) => (
+        (true, _, Language::En) => (
             "Balance History (Session)",
-            "Individual balance changes within this session",
+            "Balance changes during this session",
         ),
-        (false, Language::De) => (
-            "Vermögensentwicklung über Sessions",
-            "Endstand je Session im gewählten Zeitraum",
+        (false, true, Language::De) => (
+            "Guthaben-Entwicklung",
+            "Buchungsgenauer Verlauf über die Sitzungen im gewählten Zeitraum",
         ),
-        (false, Language::Fr) => (
+        (false, true, Language::Fr) => (
+            "Évolution du solde",
+            "Courbe détaillée des opérations sur la période",
+        ),
+        (false, true, Language::En) => (
+            "Balance History",
+            "Transaction-level curve across sessions in the selected period",
+        ),
+        (false, false, Language::De) => (
+            "Guthaben-Entwicklung über Sitzungen",
+            "Endstand je Sitzung im gewählten Zeitraum",
+        ),
+        (false, false, Language::Fr) => (
             "Évolution du solde entre sessions",
             "Solde final par session sur la période",
         ),
-        (false, Language::En) => (
+        (false, false, Language::En) => (
             "Balance Over Sessions",
             "Ending balance per session in the selected period",
         ),
     };
 
     let session_count_text = match (filtered.len(), lang) {
-        (1, Language::De) => "1 Session".to_string(),
-        (n, Language::De) => format!("{n} Sessions"),
+        (1, Language::De) => "1 Sitzung".to_string(),
+        (n, Language::De) => format!("{n} Sitzungen"),
         (1, Language::Fr) => "1 session".to_string(),
         (n, Language::Fr) => format!("{n} sessions"),
         (1, Language::En) => "1 session".to_string(),
         (n, Language::En) => format!("{n} sessions"),
     };
 
+    let ui_tr = build_ui_texts(lang);
+    let scope_label = if single_detail {
+        ui_tr.ledger_hero_diff_session
+    } else {
+        ui_tr.ledger_hero_diff_period
+    };
+    let selected_session_label = active_selected_sess
+        .map(|s| match lang {
+            Language::De => format!("Sitzung {}", format_local_datetime(s.started_at_unix, lang)),
+            Language::Fr => format!("Session {}", format_local_datetime(s.started_at_unix, lang)),
+            Language::En => format!("Session {}", format_local_datetime(s.started_at_unix, lang)),
+        })
+        .unwrap_or_default();
+
     win.set_ledger_chart_image(chart.image);
     win.set_ledger_summary(LedgerSummaryData {
         has_data: true,
         telemetry_ready,
-        current_balance_text: format!("{} aUEC", format_thousands(current_balance)).into(),
+        scope_label,
+        has_selected_session: active_selected_sess.is_some(),
+        selected_session_label: selected_session_label.into(),
+        current_balance_text: format!("{} aUEC", format_thousands(wallet_balance)).into(),
+        wallet_balance_text: format_thousands(wallet_balance).into(),
         net_delta_text: format_signed_auec(net_delta).into(),
+        net_value_text: format_spaced_signed_num(net_delta).into(),
         net_positive: net_delta > 0,
         net_negative: net_delta < 0,
         total_income_text: format!("+{} aUEC", format_thousands(total_income)).into(),
+        income_value_text: if total_income > 0 {
+            format!("+ {}", format_thousands(total_income))
+        } else {
+            "0".to_string()
+        }
+        .into(),
         total_expense_text: if total_expense > 0 {
             format!("-{} aUEC", format_thousands(total_expense))
         } else {
             "0 aUEC".to_string()
+        }
+        .into(),
+        expense_value_text: if total_expense > 0 {
+            format!("- {}", format_thousands(total_expense))
+        } else {
+            "0".to_string()
         }
         .into(),
         has_offline_delta: offline_sum != 0,
@@ -1031,6 +1110,8 @@ fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
                 (n, Language::En) => format!("{n} entries"),
             };
             LedgerSessionItem {
+                id: s.id.clone().into(),
+                selected: active_selected_sess.is_some_and(|sel| sel.id == s.id),
                 date_label: format_local_datetime(s.started_at_unix, lang).into(),
                 duration_label: format_duration_compact(s.duration_secs()).into(),
                 is_live: is_session_live(s, st.active_proc, tel_connected, now_unix),
@@ -1069,9 +1150,28 @@ fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
         .collect();
     win.set_ledger_sessions(ModelRc::new(VecModel::from(session_items)));
 
+    let first_tx_ts = view_sessions
+        .first()
+        .map(|s| s.started_at_unix)
+        .unwrap_or(0);
+    let last_tx_ts = view_sessions
+        .last()
+        .map(|s| s.last_seen_at_unix)
+        .unwrap_or(0);
+    let same_day_tx = single_detail
+        || match (
+            DateTime::from_timestamp(first_tx_ts, 0),
+            DateTime::from_timestamp(last_tx_ts, 0),
+        ) {
+            (Some(a), Some(b)) => {
+                a.with_timezone(&Local).date_naive() == b.with_timezone(&Local).date_naive()
+            }
+            _ => true,
+        };
+
     // Transactions newest first, filtered and capped for responsiveness.
     let mut tx_items = Vec::new();
-    'outer: for s in filtered.iter().rev() {
+    'outer: for s in view_sessions.iter().rev() {
         for tx in s.transactions.iter().rev() {
             match st.ledger_tx_filter {
                 TxFilter::IncomeOnly if tx.delta <= 0 => continue,
@@ -1101,6 +1201,8 @@ fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
             }
             tx_items.push(LedgerTransactionItem {
                 delta_text: format_signed_auec(tx.delta).into(),
+                short_delta_text: format_spaced_signed_num(tx.delta).into(),
+                short_time_text: format_short_time(tx.timestamp_unix, same_day_tx, lang).into(),
                 is_income: tx.delta > 0,
                 balance_after_text: format!("{} aUEC", format_thousands(tx.balance_after)).into(),
                 context_text: ctx_parts.join(" • ").into(),
@@ -1125,6 +1227,7 @@ struct MainAppState {
     economy_mtime: Option<SystemTime>,
     active_proc: Option<StarCitizenProcess>,
     ledger_selected_env: String,
+    ledger_selected_session_id: Option<String>,
     ledger_timeframe: LedgerTimeframe,
     ledger_tx_filter: TxFilter,
     ledger_confirm_clear: bool,
@@ -1178,6 +1281,7 @@ impl MainAppState {
             economy_mtime,
             active_proc,
             ledger_selected_env: initial_env,
+            ledger_selected_session_id: None,
             ledger_timeframe: LedgerTimeframe::All,
             ledger_tx_filter: TxFilter::All,
             ledger_confirm_clear: false,
@@ -1436,6 +1540,7 @@ pub fn run_main_window(initial_tab: i32) {
         win.on_select_ledger_env(move |env_str| {
             let mut st = st_rc.borrow_mut();
             st.ledger_selected_env = normalize_env_name(env_str.as_str());
+            st.ledger_selected_session_id = None;
             st.ledger_confirm_clear = false;
             if let Some(w) = weak.upgrade() {
                 sync_main_window(&w, &st, &icons_rc);
@@ -1449,6 +1554,7 @@ pub fn run_main_window(initial_tab: i32) {
         win.on_select_ledger_timeframe(move |idx| {
             let mut st = st_rc.borrow_mut();
             st.ledger_timeframe = LedgerTimeframe::from_index(idx);
+            st.ledger_selected_session_id = None;
             st.ledger_confirm_clear = false;
             if let Some(w) = weak.upgrade() {
                 sync_main_window(&w, &st, &icons_rc);
@@ -1462,6 +1568,24 @@ pub fn run_main_window(initial_tab: i32) {
         win.on_select_ledger_tx_filter(move |idx| {
             let mut st = st_rc.borrow_mut();
             st.ledger_tx_filter = TxFilter::from_index(idx);
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &st, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_select_ledger_session(move |session_id| {
+            let mut st = st_rc.borrow_mut();
+            let id_str = session_id.as_str();
+            if id_str.is_empty() || st.ledger_selected_session_id.as_deref() == Some(id_str) {
+                st.ledger_selected_session_id = None;
+            } else {
+                st.ledger_selected_session_id = Some(id_str.to_string());
+            }
+            st.ledger_confirm_clear = false;
             if let Some(w) = weak.upgrade() {
                 sync_main_window(&w, &st, &icons_rc);
             }
