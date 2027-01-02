@@ -24,8 +24,10 @@ use crate::state::{
     build_preview_fixture, GameMode, PresenceState, PreviewScenario, RenderedPresence,
 };
 use crate::telemetry::{
-    test_connection_blocking, ActorVitalState, CrewRole, GameSessionState, LocomotionState,
+    format_telemetry_addr, is_loopback_host, test_connection_blocking,
+    validate_remote_telemetry_host, ActorVitalState, CrewRole, GameSessionState, LocomotionState,
     OperatorMode, QuantumState, TelemetryClient, TelemetryConnectionState, TelemetryTestOutcome,
+    DEFAULT_TELEMETRY_HOST,
 };
 use crate::telemetry_setup::{self, TelemetrySetupStatus};
 use crate::updater::{self, UpdateResult};
@@ -124,13 +126,16 @@ struct SettingsState {
     telemetry_status: TelemetrySetupStatus,
     telemetry_setup_applied: bool,
 
+    telemetry_is_remote: bool,
+    host_input: String,
+    last_remote_host: String,
     passphrase_input: String,
     passphrase_originally_set: bool,
     passphrase_dirty: bool,
     show_passphrase: bool,
     port_input: String,
     testing_connection: Arc<Mutex<bool>>,
-    test_result: Arc<Mutex<Option<TelemetryTestOutcome>>>,
+    test_result: Arc<Mutex<Option<(TelemetryTestOutcome, String, bool)>>>,
     live_telemetry: TelemetryClient,
 
     preview_scenario: PreviewScenario,
@@ -185,10 +190,21 @@ impl SettingsState {
         let stored_pass = secret_store::load_passphrase();
         let passphrase_originally_set = stored_pass.is_some();
         let passphrase_input = stored_pass.clone().unwrap_or_default();
+        let telemetry_is_remote = !is_loopback_host(&config.telemetry_host);
+        let host_input = if telemetry_is_remote {
+            config.telemetry_host.clone()
+        } else {
+            String::new()
+        };
+        let last_remote_host = host_input.clone();
         let port_input = config.telemetry_port.to_string();
 
-        let live_telemetry =
-            TelemetryClient::start(config.use_telemetry, config.telemetry_port, stored_pass);
+        let live_telemetry = TelemetryClient::start(
+            config.use_telemetry,
+            config.telemetry_host.clone(),
+            config.telemetry_port,
+            stored_pass,
+        );
         let alert_secrets = secret_store::load_alert_secrets();
         let selected_endpoint_idx = if config.downed_alerts.endpoints.is_empty() {
             -1
@@ -223,6 +239,9 @@ impl SettingsState {
             status_msg: None,
             telemetry_status,
             telemetry_setup_applied: false,
+            telemetry_is_remote,
+            host_input,
+            last_remote_host,
             passphrase_input,
             passphrase_originally_set,
             passphrase_dirty: false,
@@ -479,6 +498,18 @@ impl SettingsState {
         (rendered, false)
     }
 
+    fn reconfigure_live_telemetry(&self) {
+        let pass =
+            (!self.passphrase_input.trim().is_empty()).then(|| self.passphrase_input.clone());
+        let host = if self.telemetry_is_remote {
+            self.config.telemetry_host.clone()
+        } else {
+            DEFAULT_TELEMETRY_HOST.to_string()
+        };
+        self.live_telemetry
+            .reconfigure(self.config.use_telemetry, host, self.config.telemetry_port, pass);
+    }
+
     fn trigger_connection_test(&self) {
         if let Ok(mut busy) = self.testing_connection.lock() {
             if *busy {
@@ -490,15 +521,41 @@ impl SettingsState {
             *res = None;
         }
 
-        let port = self.config.telemetry_port;
+        let is_remote = self.telemetry_is_remote;
+        let port = self
+            .port_input
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p >= 1024)
+            .unwrap_or(self.config.telemetry_port);
+
+        let host = if is_remote {
+            match validate_remote_telemetry_host(&self.host_input) {
+                Ok(valid) => valid,
+                Err(_) => {
+                    if let Ok(mut res) = self.test_result.lock() {
+                        *res = Some((TelemetryTestOutcome::InvalidHost, String::new(), true));
+                    }
+                    if let Ok(mut busy) = self.testing_connection.lock() {
+                        *busy = false;
+                    }
+                    return;
+                }
+            }
+        } else {
+            DEFAULT_TELEMETRY_HOST.to_string()
+        };
+
+        let target_addr = format_telemetry_addr(&host, port);
         let pass = self.passphrase_input.clone();
         let busy_flag = Arc::clone(&self.testing_connection);
         let res_slot = Arc::clone(&self.test_result);
 
         thread::spawn(move || {
-            let outcome = test_connection_blocking(port, &pass);
+            let outcome = test_connection_blocking(&host, port, &pass);
             if let Ok(mut res) = res_slot.lock() {
-                *res = Some(outcome);
+                *res = Some((outcome, target_addr, is_remote));
             }
             if let Ok(mut busy) = busy_flag.lock() {
                 *busy = false;
@@ -507,6 +564,14 @@ impl SettingsState {
     }
 
     fn save_all(&mut self) -> Result<(), String> {
+        if self.telemetry_is_remote {
+            let valid_host = validate_remote_telemetry_host(&self.host_input).map_err(|_| {
+                self.active_language().strings().test_invalid_host.to_string()
+            })?;
+            self.config.telemetry_host = valid_host;
+        } else {
+            self.config.telemetry_host = DEFAULT_TELEMETRY_HOST.to_string();
+        }
         if let Ok(p) = self.port_input.trim().parse::<u16>() {
             if p >= 1024 {
                 self.config.telemetry_port = p;
@@ -565,15 +630,31 @@ impl SettingsState {
 
     fn test_result_display(&self, tr: &Strings) -> (String, i32) {
         if let Ok(guard) = self.test_result.lock() {
-            if let Some(outcome) = guard.as_ref() {
+            if let Some((outcome, target_addr, was_remote)) = guard.as_ref() {
                 return match outcome {
-                    TelemetryTestOutcome::Connected { .. } => (tr.test_ok_prefix.to_string(), 1),
+                    TelemetryTestOutcome::Connected { .. } => {
+                        if *was_remote {
+                            (format!("{} ({target_addr})", tr.test_ok_prefix), 1)
+                        } else {
+                            (tr.test_ok_prefix.to_string(), 1)
+                        }
+                    }
+                    TelemetryTestOutcome::InvalidHost => (tr.test_invalid_host.to_string(), 3),
                     TelemetryTestOutcome::MissingPassphrase => (tr.test_missing.to_string(), 2),
                     TelemetryTestOutcome::InvalidPassphraseFormat => {
                         (tr.test_invalid_format.to_string(), 3)
                     }
                     TelemetryTestOutcome::Unauthenticated => (tr.test_unauth.to_string(), 3),
-                    TelemetryTestOutcome::Unreachable => (tr.test_unreachable.to_string(), 2),
+                    TelemetryTestOutcome::Unreachable => {
+                        if *was_remote {
+                            (
+                                tr.test_unreachable_remote.replacen("{}", target_addr, 1),
+                                2,
+                            )
+                        } else {
+                            (tr.test_unreachable.to_string(), 2)
+                        }
+                    }
                     TelemetryTestOutcome::OtherError(msg) => (msg.clone(), 3),
                 };
             }
@@ -588,6 +669,9 @@ impl SettingsState {
                 (tr.conn_status_connecting.to_string(), 2, false)
             }
             TelemetryConnectionState::Disabled => (tr.conn_status_disabled.to_string(), 0, false),
+            TelemetryConnectionState::InvalidHost => {
+                (tr.conn_status_invalid_host.to_string(), 3, false)
+            }
             TelemetryConnectionState::MissingPassphrase => {
                 (tr.conn_status_missing_pass.to_string(), 2, false)
             }
@@ -862,6 +946,18 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "Tip: Click «Record» and press your combo (Esc cancels). Regular keys require Ctrl, Alt, Shift, or Win; F1–F24, Pause, Insert, PrintScreen, and ScrollLock also work standalone. Leave empty to disable.",
         }
         .into(),
+        hk_borderless_hint: match lang {
+            Language::De => "Hinweis: Für das externe, EAC-sichere Overlay muss Star Citizen im Modus «Rahmenlos» (Borderless Windowed) laufen. Die Hotkeys werden per GetAsyncKeyState rein extern abgefragt und funktionieren auch direkt im Spiel.",
+            Language::Fr => "Remarque : pour l'overlay externe compatible EAC, Star Citizen doit être en mode «Sans bordure» (Borderless Windowed). Les raccourcis sont lus de manière externe via GetAsyncKeyState et fonctionnent directement en jeu.",
+            Language::En => "Note: The external EAC-safe overlay requires Star Citizen to run in Borderless Windowed mode. Hotkeys are polled externally via GetAsyncKeyState and work directly in-game.",
+        }
+        .into(),
+        hk_elevation_warning: match lang {
+            Language::De => "⚠ StarCitizen.exe läuft als Administrator, CitizenLink jedoch mit normalen Rechten. Windows (UIPI) blockiert dadurch globale Hotkeys im Spiel. Starte beide Programme mit derselben Rechte-Stufe.",
+            Language::Fr => "⚠ StarCitizen.exe s'exécute en tant qu'administrateur alors que CitizenLink ne l'est pas. Windows (UIPI) bloque alors les raccourcis globaux en jeu. Lancez les deux programmes avec les mêmes droits.",
+            Language::En => "⚠ StarCitizen.exe is running as Administrator while CitizenLink is not. Windows UIPI blocks global hotkeys in-game in this state. Run both apps with the same privilege level.",
+        }
+        .into(),
         hk_btn_record: match lang {
             Language::De => "Aufnehmen",
             Language::Fr => "Enregistrer",
@@ -929,6 +1025,18 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         Language::En => "Switches between click-through and interactive overlay modes.",
         }
         .into(),
+        hk_overlay_quick_lookup_label: match lang {
+            Language::De => "Quick-Lookup (Overlay + Autofokus)",
+            Language::Fr => "Recherche rapide (Overlay + focus)",
+            Language::En => "Quick Lookup (Overlay + Autofocus)",
+        }
+        .into(),
+        hk_overlay_quick_lookup_desc: match lang {
+            Language::De => "Öffnet die RSI-Schnellsuche direkt im Overlay und fokussiert das Eingabefeld.",
+            Language::Fr => "Ouvre la recherche RSI rapide dans l'overlay et active le champ de saisie.",
+            Language::En => "Opens the quick RSI lookup inside the overlay and focuses the input field.",
+        }
+        .into(),
         hk_open_dashboard_label: match lang {
             Language::De => "Dashboard öffnen",
             Language::Fr => "Ouvrir le tableau de bord",
@@ -975,6 +1083,18 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::De => "Öffnet direkt den Gruppen-/Sync-Tab im Hauptfenster.",
             Language::Fr => "Ouvre directement l'onglet Groupes / Synchro dans la fenêtre principale.",
             Language::En => "Directly opens the Groups / Sync tab in the main window.",
+        }
+        .into(),
+        hk_open_lookup_label: match lang {
+            Language::De => "RSI Lookup öffnen",
+            Language::Fr => "Ouvrir la recherche RSI",
+            Language::En => "Open RSI Lookup",
+        }
+        .into(),
+        hk_open_lookup_desc: match lang {
+            Language::De => "Öffnet direkt den RSI-Lookup- & KoS-Tab im Hauptfenster.",
+            Language::Fr => "Ouvre directement l'onglet Recherche RSI & KoS dans la fenêtre principale.",
+            Language::En => "Directly opens the RSI Lookup & KoS tab in the main window.",
         }
         .into(),
         hk_open_settings_label: match lang {
@@ -1074,9 +1194,51 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         }
         .into(),
         sync_sound_desc: match lang {
-            Language::De => "Bleibt im DND-Status automatisch stumm.",
-            Language::Fr => "Reste automatiquement silencieux en mode Ne pas déranger.",
-            Language::En => "Automatically muted while in DND status.",
+            Language::De => "Akustischer Hinweis bei Gruppen-SOS, verletzten/downed Mitgliedern oder KoS-Treffern (nicht im DND-Modus).",
+            Language::Fr => "Alerte sonore lors d'un SOS, d'un membre blessé/à terre ou d'un KoS (hors mode NPD).",
+            Language::En => "Audio cue for group SOS, injured/downed members, or KoS hits (muted in DND).",
+        }
+        .into(),
+        sync_sound_preset_label: match lang {
+            Language::De => "Alarmton",
+            Language::Fr => "Son d'alerte",
+            Language::En => "Alert sound",
+        }
+        .into(),
+        sync_sound_volume_label: match lang {
+            Language::De => "Lautstärke",
+            Language::Fr => "Volume",
+            Language::En => "Volume",
+        }
+        .into(),
+        sync_sound_test_btn: match lang {
+            Language::De => "Testen",
+            Language::Fr => "Tester",
+            Language::En => "Test",
+        }
+        .into(),
+        sync_sound_file_label: match lang {
+            Language::De => "Pfad zur WAV-Datei...",
+            Language::Fr => "Chemin du fichier WAV...",
+            Language::En => "Path to WAV file...",
+        }
+        .into(),
+        sync_sound_pick_btn: match lang {
+            Language::De => "WAV wählen...",
+            Language::Fr => "Choisir WAV...",
+            Language::En => "Choose WAV...",
+        }
+        .into(),
+        sync_sound_downed_label: match lang {
+            Language::De => "Bei DOWNED / SOS",
+            Language::Fr => "Sur À TERRE / SOS",
+            Language::En => "On DOWNED / SOS",
+        }
+        .into(),
+        sync_sound_injured_label: match lang {
+            Language::De => "Bei verletzt / kritischen HP",
+            Language::Fr => "Sur blessé / PV critiques",
+            Language::En => "On injured / critical HP",
         }
         .into(),
         sync_privacy_title: match lang {
@@ -1223,6 +1385,24 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "Show quick ping ticker",
         }
         .into(),
+        overlay_detached_tiles_label: match lang {
+            Language::De => "Overlay in einzelne Kacheln zerlegen",
+            Language::Fr => "Détacher l'overlay en tuiles séparées",
+            Language::En => "Split overlay into separate tiles",
+        }
+        .into(),
+        overlay_detached_tiles_desc: match lang {
+            Language::De => "Crew, Aufträge, SOS und Quick-Pings werden als frei verschiebbare Einzelfenster angezeigt.",
+            Language::Fr => "Équipage, contrats, SOS et pings deviennent des fenêtres indépendantes déplaçables.",
+            Language::En => "Crew, contracts, SOS, and quick pings render as independently draggable windows.",
+        }
+        .into(),
+        overlay_reset_tiles_btn: match lang {
+            Language::De => "Kachel-Positionen zurücksetzen",
+            Language::Fr => "Réinitialiser les positions",
+            Language::En => "Reset tile positions",
+        }
+        .into(),
         btn_defaults: tr.settings_reset.into(),
         btn_close: btn_close.into(),
         btn_save: btn_save.into(),
@@ -1306,6 +1486,17 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         timer_label: tr.layout_timer_label.into(),
         use_telemetry_label: tr.settings_use_telemetry_label.into(),
         use_telemetry_desc: tr.settings_use_telemetry_desc.into(),
+        tel_source_label: tr.tel_source_label.into(),
+        tel_source_local: tr.tel_source_local.into(),
+        tel_source_remote: tr.tel_source_remote.into(),
+        host_label: tr.tel_host_label.into(),
+        host_placeholder: tr.tel_host_placeholder.into(),
+        remote_guide_title: tr.tel_remote_guide_title.into(),
+        remote_guide_step1: tr.tel_remote_guide_step1.into(),
+        remote_guide_step2: tr.tel_remote_guide_step2.into(),
+        remote_guide_step3: tr.tel_remote_guide_step3.into(),
+        remote_guide_step4: tr.tel_remote_guide_step4.into(),
+        remote_security_warning: tr.tel_remote_security_warning.into(),
         passphrase_title: tr.passphrase_card_title.into(),
         passphrase_guide: tr.passphrase_guide.into(),
         passphrase_label: tr.passphrase_label.into(),
@@ -2654,6 +2845,10 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
 
     // Telemetry
     win.set_use_telemetry(st.config.use_telemetry);
+    win.set_telemetry_is_remote(st.telemetry_is_remote);
+    if win.get_host_text().as_str() != st.host_input {
+        win.set_host_text(st.host_input.as_str().into());
+    }
     if win.get_passphrase_text().as_str() != st.passphrase_input {
         win.set_passphrase_text(st.passphrase_input.as_str().into());
     }
@@ -3169,6 +3364,10 @@ fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCa
         win.set_dir_feedback_ok(false);
     }
 
+    win.set_telemetry_is_remote(st.telemetry_is_remote);
+    if win.get_host_text().as_str() != st.host_input {
+        win.set_host_text(st.host_input.as_str().into());
+    }
     if win.get_passphrase_text().as_str() != st.passphrase_input {
         win.set_passphrase_text(st.passphrase_input.as_str().into());
     }
@@ -3224,6 +3423,14 @@ fn populate_sync_tab(win: &SettingsWindow, st: &SettingsState) {
     win.set_sync_ws_url(st.config.sync.ws_url.as_str().into());
     win.set_sync_auto_away_text(st.config.sync.auto_away_minutes.to_string().into());
     win.set_sync_sound_alerts(st.config.sync.overlay_sound_alerts);
+    win.set_sync_sound_preset_index(crate::alert_sound::preset_index_from_id(
+        &st.config.sync.alert_sound_preset,
+    ));
+    win.set_sync_sound_volume(st.config.sync.alert_sound_volume.clamp(0.0, 1.0));
+    win.set_sync_sound_custom_path(st.config.sync.alert_sound_custom_path.as_str().into());
+    win.set_sync_sound_on_downed(st.config.sync.alert_sound_on_downed);
+    win.set_sync_sound_on_injured(st.config.sync.alert_sound_on_injured);
+    win.set_overlay_detached_tiles(st.config.overlay.detached_tiles);
     win.set_sync_share_location(st.config.sync.share_location);
     win.set_sync_share_shard(st.config.sync.share_shard);
     win.set_sync_share_ship(st.config.sync.share_ship);
@@ -3256,8 +3463,10 @@ fn populate_sync_tab(win: &SettingsWindow, st: &SettingsState) {
     win.set_hk_open_blueprints(st.config.hotkeys.open_blueprints.as_str().into());
     win.set_hk_open_ledger(st.config.hotkeys.open_ledger.as_str().into());
     win.set_hk_open_groups(st.config.hotkeys.open_groups.as_str().into());
+    win.set_hk_open_lookup(st.config.hotkeys.open_lookup.as_str().into());
     win.set_hk_open_settings(st.config.hotkeys.open_settings.as_str().into());
     win.set_hk_toggle_pause(st.config.hotkeys.toggle_presence_pause.as_str().into());
+    win.set_hk_elevation_mismatch(crate::overlay_win32::is_star_citizen_elevation_mismatch());
 }
 
 /// Öffnet das Einstellungsfenster direkt auf einem bestimmten Tab.
@@ -3407,9 +3616,38 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
 
     bind!(on_toggle_use_telemetry, |st, _w, v| {
         st.config.use_telemetry = v;
-        let pass = (!st.passphrase_input.trim().is_empty()).then(|| st.passphrase_input.clone());
-        st.live_telemetry
-            .reconfigure(st.config.use_telemetry, st.config.telemetry_port, pass);
+        st.reconfigure_live_telemetry();
+    });
+    bind!(on_select_telemetry_mode, |st, _w, is_remote| {
+        st.telemetry_is_remote = is_remote;
+        if is_remote {
+            if st.host_input.trim().is_empty() && !st.last_remote_host.trim().is_empty() {
+                st.host_input = st.last_remote_host.clone();
+            }
+            if let Ok(valid) = validate_remote_telemetry_host(&st.host_input) {
+                st.config.telemetry_host = valid;
+            }
+        } else {
+            if !st.host_input.trim().is_empty() {
+                st.last_remote_host = st.host_input.clone();
+            }
+            st.config.telemetry_host = DEFAULT_TELEMETRY_HOST.to_string();
+        }
+        if let Ok(mut res) = st.test_result.lock() {
+            *res = None;
+        }
+        st.error_msg = None;
+        st.reconfigure_live_telemetry();
+    });
+    bind!(on_host_edited, |st, _w, val| {
+        st.host_input = val.to_string();
+        st.last_remote_host = st.host_input.clone();
+        if st.telemetry_is_remote {
+            if let Ok(valid) = validate_remote_telemetry_host(&st.host_input) {
+                st.config.telemetry_host = valid;
+                st.reconfigure_live_telemetry();
+            }
+        }
     });
     bind!(on_passphrase_edited, |st, _w, val| {
         st.passphrase_input = val.to_string();
@@ -3427,6 +3665,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         if let Ok(p) = st.port_input.trim().parse::<u16>() {
             if p >= 1024 {
                 st.config.telemetry_port = p;
+                st.reconfigure_live_telemetry();
             }
         }
     });
@@ -3836,7 +4075,14 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         st.config = Config::default();
         st.config.sc_base_dirs = preserved_dirs;
         st.config.setup_completed = preserved_setup;
+        st.telemetry_is_remote = false;
+        st.host_input.clear();
+        st.last_remote_host.clear();
         st.port_input = st.config.telemetry_port.to_string();
+        if let Ok(mut res) = st.test_result.lock() {
+            *res = None;
+        }
+        st.reconfigure_live_telemetry();
         st.error_msg = None;
         st.dir_feedback = None;
         st.ui_sc_dirs_dirty.set(true);
@@ -3896,7 +4142,15 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             request_config_reload();
             let mut st = st_rc.borrow_mut();
             st.config = Config::load(&resolve_config_path());
+            st.telemetry_is_remote = !is_loopback_host(&st.config.telemetry_host);
+            st.host_input = if st.telemetry_is_remote {
+                st.config.telemetry_host.clone()
+            } else {
+                String::new()
+            };
+            st.last_remote_host = st.host_input.clone();
             st.port_input = st.config.telemetry_port.to_string();
+            st.reconfigure_live_telemetry();
             let msg = match st.active_language() {
                 Language::De => "Neu geladen",
                 Language::En => "Reloaded",
@@ -3989,6 +4243,38 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         });
     }
     {
+        let weak = win.as_weak();
+        win.on_test_alert_sound(move || {
+            if let Some(w) = weak.upgrade() {
+                let preset = crate::alert_sound::preset_id_from_index(
+                    w.get_sync_sound_preset_index(),
+                );
+                let vol = w.get_sync_sound_volume();
+                let path = w.get_sync_sound_custom_path().to_string();
+                crate::alert_sound::play_sound_direct(preset, vol, &path, true);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_pick_alert_sound_file(move || {
+            if let Some(path) = crate::alert_sound::pick_wav_file() {
+                if let Some(w) = weak.upgrade() {
+                    w.set_sync_sound_custom_path(path.into());
+                }
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        win.on_reset_overlay_tile_positions(move || {
+            let mut st = st_rc.borrow_mut();
+            st.config.overlay.tiles = crate::config::OverlayTilesConfig::default();
+            let _ = st.config.save(&st.write_path);
+            request_config_reload();
+        });
+    }
+    {
         let st_rc = Rc::clone(&state);
         let weak = win.as_weak();
         win.on_hk_toggle_record(move |slot| {
@@ -4030,7 +4316,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         let weak = win.as_weak();
         win.on_hk_fill_defaults(move || {
             let Some(w) = weak.upgrade() else { return };
-            let defaults: [(i32, &str); 8] = [
+            let defaults: [(i32, &str); 10] = [
                 (0, "Alt+Shift+H"),
                 (1, "Alt+Shift+O"),
                 (2, "Alt+Shift+D"),
@@ -4039,6 +4325,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                 (5, "Alt+Shift+G"),
                 (6, "Alt+Shift+S"),
                 (7, "Alt+Shift+P"),
+                (8, "Ctrl+Alt+L"),
+                (9, "Alt+Shift+K"),
             ];
             for (slot, val) in defaults {
                 if get_hotkey_slot_value(&w, slot).trim().is_empty() {
@@ -4056,8 +4344,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             if let Some(w) = weak.upgrade() {
                 let lang = st.active_language();
 
-                // Validate all 8 hotkey fields before saving
-                let slot_labels: [&str; 8] = match lang {
+                // Validate all 10 hotkey fields before saving
+                let slot_labels: [&str; 10] = match lang {
                     Language::De => [
                         "Overlay ein-/ausblenden",
                         "Overlay Interaktiv-Modus",
@@ -4067,6 +4355,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                         "Gruppen & Freunde öffnen",
                         "Einstellungen öffnen",
                         "Discord Presence pausieren / fortsetzen",
+                        "Quick-Lookup (Overlay + Autofokus)",
+                        "RSI Lookup öffnen",
                     ],
                     Language::Fr => [
                         "Afficher/masquer l'overlay",
@@ -4077,6 +4367,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                         "Ouvrir Groupes & Amis",
                         "Ouvrir les paramètres",
                         "Mettre en pause / reprendre Discord",
+                        "Recherche rapide (Overlay + focus)",
+                        "Ouvrir la recherche RSI",
                     ],
                     Language::En => [
                         "Toggle Overlay Visibility",
@@ -4087,9 +4379,11 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                         "Open Groups & Friends",
                         "Open Settings",
                         "Pause / Resume Discord Presence",
+                        "Quick Lookup (Overlay + Autofocus)",
+                        "Open RSI Lookup",
                     ],
                 };
-                let hk_values: [String; 8] = [
+                let hk_values: [String; 10] = [
                     w.get_overlay_hotkey_visible().trim().to_string(),
                     w.get_overlay_hotkey_interactive().trim().to_string(),
                     w.get_hk_open_dashboard().trim().to_string(),
@@ -4098,6 +4392,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                     w.get_hk_open_groups().trim().to_string(),
                     w.get_hk_open_settings().trim().to_string(),
                     w.get_hk_toggle_pause().trim().to_string(),
+                    w.get_lookup_hotkey_quick().trim().to_string(),
+                    w.get_hk_open_lookup().trim().to_string(),
                 ];
 
                 for (idx, val) in hk_values.iter().enumerate() {
@@ -4159,6 +4455,16 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                     st.config.sync.auto_away_minutes = mins.min(240);
                 }
                 st.config.sync.overlay_sound_alerts = w.get_sync_sound_alerts();
+                st.config.sync.alert_sound_preset = crate::alert_sound::preset_id_from_index(
+                    w.get_sync_sound_preset_index(),
+                )
+                .to_string();
+                st.config.sync.alert_sound_volume = w.get_sync_sound_volume().clamp(0.0, 1.0);
+                st.config.sync.alert_sound_custom_path =
+                    w.get_sync_sound_custom_path().trim().to_string();
+                st.config.sync.alert_sound_on_downed = w.get_sync_sound_on_downed();
+                st.config.sync.alert_sound_on_injured = w.get_sync_sound_on_injured();
+                st.config.overlay.detached_tiles = w.get_overlay_detached_tiles();
                 st.config.sync.share_location = w.get_sync_share_location();
                 st.config.sync.share_shard = w.get_sync_share_shard();
                 st.config.sync.share_ship = w.get_sync_share_ship();
@@ -4182,6 +4488,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                 st.config.hotkeys.open_groups = hk_values[5].clone();
                 st.config.hotkeys.open_settings = hk_values[6].clone();
                 st.config.hotkeys.toggle_presence_pause = hk_values[7].clone();
+                st.config.lookup.hotkey_quick_lookup = hk_values[8].clone();
+                st.config.hotkeys.open_lookup = hk_values[9].clone();
                 st.config.overlay.show_ships = w.get_overlay_show_ships();
                 st.config.overlay.show_contracts = w.get_overlay_show_contracts();
                 st.config.overlay.show_pings = w.get_overlay_show_pings();
@@ -4191,10 +4499,6 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                 st.config.lookup.log_trigger_enabled = w.get_lookup_log_trigger_enabled();
                 st.config.lookup.kos_sound_alert = w.get_lookup_kos_sound_alert();
                 st.config.lookup.overlay_show_kos_banner = w.get_lookup_overlay_show_kos_banner();
-                let ql_hk = w.get_lookup_hotkey_quick().trim().to_string();
-                if ql_hk.is_empty() || crate::hotkeys::validate_hotkey_spec(&ql_hk).is_ok() {
-                    st.config.lookup.hotkey_quick_lookup = ql_hk;
-                }
 
                 let raw_tok = w.get_sync_token_input().trim().to_string();
                 if !raw_tok.is_empty() {
@@ -4252,6 +4556,11 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                         if tab == 6 {
                             st_mut.poll_live_log();
                         }
+                    }
+                    if tab == 9 && st_mut.bp_refresh_tick % 5 == 0 {
+                        w.set_hk_elevation_mismatch(
+                            crate::overlay_win32::is_star_citizen_elevation_mismatch(),
+                        );
                     }
                     sync_settings_ui(&w, &st_mut, &icons_rc);
                 }
@@ -4327,6 +4636,8 @@ fn get_hotkey_slot_value(win: &SettingsWindow, slot: i32) -> String {
         5 => win.get_hk_open_groups().to_string(),
         6 => win.get_hk_open_settings().to_string(),
         7 => win.get_hk_toggle_pause().to_string(),
+        8 => win.get_lookup_hotkey_quick().to_string(),
+        9 => win.get_hk_open_lookup().to_string(),
         _ => String::new(),
     }
 }
@@ -4341,6 +4652,8 @@ fn set_hotkey_slot_value(win: &SettingsWindow, slot: i32, val: &str) {
         5 => win.set_hk_open_groups(val.into()),
         6 => win.set_hk_open_settings(val.into()),
         7 => win.set_hk_toggle_pause(val.into()),
+        8 => win.set_lookup_hotkey_quick(val.into()),
+        9 => win.set_hk_open_lookup(val.into()),
         _ => {}
     }
 }
@@ -4435,6 +4748,37 @@ pub fn run_onboarding_window() -> bool {
             });
         });
     }
+    bind_ob!(on_select_telemetry_mode, |st, _w, is_remote| {
+        st.telemetry_is_remote = is_remote;
+        if is_remote {
+            if st.host_input.trim().is_empty() && !st.last_remote_host.trim().is_empty() {
+                st.host_input = st.last_remote_host.clone();
+            }
+            if let Ok(valid) = validate_remote_telemetry_host(&st.host_input) {
+                st.config.telemetry_host = valid;
+            }
+        } else {
+            if !st.host_input.trim().is_empty() {
+                st.last_remote_host = st.host_input.clone();
+            }
+            st.config.telemetry_host = DEFAULT_TELEMETRY_HOST.to_string();
+        }
+        if let Ok(mut res) = st.test_result.lock() {
+            *res = None;
+        }
+        st.error_msg = None;
+        st.reconfigure_live_telemetry();
+    });
+    bind_ob!(on_host_edited, |st, _w, val| {
+        st.host_input = val.to_string();
+        st.last_remote_host = st.host_input.clone();
+        if st.telemetry_is_remote {
+            if let Ok(valid) = validate_remote_telemetry_host(&st.host_input) {
+                st.config.telemetry_host = valid;
+                st.reconfigure_live_telemetry();
+            }
+        }
+    });
     bind_ob!(on_passphrase_edited, |st, _w, val| {
         st.passphrase_input = val.to_string();
         st.passphrase_dirty = true;
@@ -4451,6 +4795,7 @@ pub fn run_onboarding_window() -> bool {
         if let Ok(p) = st.port_input.trim().parse::<u16>() {
             if p >= 1024 {
                 st.config.telemetry_port = p;
+                st.reconfigure_live_telemetry();
             }
         }
     });

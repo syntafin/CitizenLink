@@ -245,46 +245,73 @@ export component ShipWidget inherits Card {
         spacing: 8px;
 
         HorizontalLayout {
-            spacing: 10px;
-            MetricBar {
-                horizontal-stretch: 1;
-                label: root.wt.ship-hull;
-                value-text: root.data.hull-text;
-                ratio: root.data.hull-ratio;
-                bar-color: root.data.hull-ratio <= 0.3 ? Theme.status-err
-                    : (root.data.hull-ratio <= 0.6 ? Theme.status-warn : Theme.status-ok);
-            }
-            MetricBar {
-                horizontal-stretch: 1;
-                label: root.wt.ship-shields;
-                value-text: root.data.shield-text;
-                ratio: root.data.shield-ratio;
-                bar-color: root.data.shield-ratio <= 0.15 ? Theme.status-err : Theme.accent;
-            }
-        }
+            spacing: 12px;
 
-        // Shield faces (2 = F/B, 4 = F/B/L/R)
-        if root.data.shield-face-count >= 2 : HorizontalLayout {
-            spacing: 6px;
-            MiniPill {
-                horizontal-stretch: 1;
-                label: "F " + Math.round(root.data.shield-f0 * 100) + "%";
-                pill-color: root.data.shield-f0 <= 0.2 ? Theme.status-err : Theme.accent;
+            if root.data.has-visual : VerticalLayout {
+                width: 96px;
+                spacing: 2px;
+                alignment: center;
+
+                Image {
+                    source: root.data.ship-visual;
+                    width: 88px;
+                    height: 88px;
+                    image-fit: contain;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.wt.ship-shields + " " + root.data.shield-text;
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: root.data.shield-ratio <= 0.2 ? Theme.status-err
+                        : (root.data.shield-ratio <= 0.5 ? Theme.status-warn : #62ceff);
+                    horizontal-alignment: center;
+                }
             }
-            MiniPill {
+
+            VerticalLayout {
                 horizontal-stretch: 1;
-                label: "B " + Math.round(root.data.shield-f1 * 100) + "%";
-                pill-color: root.data.shield-f1 <= 0.2 ? Theme.status-err : Theme.accent;
-            }
-            if root.data.shield-face-count >= 4 : MiniPill {
-                horizontal-stretch: 1;
-                label: "L " + Math.round(root.data.shield-f2 * 100) + "%";
-                pill-color: root.data.shield-f2 <= 0.2 ? Theme.status-err : Theme.accent;
-            }
-            if root.data.shield-face-count >= 4 : MiniPill {
-                horizontal-stretch: 1;
-                label: "R " + Math.round(root.data.shield-f3 * 100) + "%";
-                pill-color: root.data.shield-f3 <= 0.2 ? Theme.status-err : Theme.accent;
+                spacing: 8px;
+                alignment: center;
+
+                MetricBar {
+                    label: root.wt.ship-hull;
+                    value-text: root.data.hull-text;
+                    ratio: root.data.hull-ratio;
+                    bar-color: root.data.hull-ratio <= 0.3 ? Theme.status-err
+                        : (root.data.hull-ratio <= 0.6 ? Theme.status-warn : Theme.status-ok);
+                }
+                MetricBar {
+                    label: root.wt.ship-shields;
+                    value-text: root.data.shield-text;
+                    ratio: root.data.shield-ratio;
+                    bar-color: root.data.shield-ratio <= 0.15 ? Theme.status-err : Theme.accent;
+                }
+
+                // Shield faces (2 = F/B, 4 = F/B/L/R)
+                if root.data.shield-face-count >= 2 : HorizontalLayout {
+                    spacing: 5px;
+                    MiniPill {
+                        horizontal-stretch: 1;
+                        label: "F " + Math.round(root.data.shield-f0 * 100) + "%";
+                        pill-color: root.data.shield-f0 <= 0.2 ? Theme.status-err : Theme.accent;
+                    }
+                    MiniPill {
+                        horizontal-stretch: 1;
+                        label: "B " + Math.round(root.data.shield-f1 * 100) + "%";
+                        pill-color: root.data.shield-f1 <= 0.2 ? Theme.status-err : Theme.accent;
+                    }
+                    if root.data.shield-face-count >= 4 : MiniPill {
+                        horizontal-stretch: 1;
+                        label: "L " + Math.round(root.data.shield-f2 * 100) + "%";
+                        pill-color: root.data.shield-f2 <= 0.2 ? Theme.status-err : Theme.accent;
+                    }
+                    if root.data.shield-face-count >= 4 : MiniPill {
+                        horizontal-stretch: 1;
+                        label: "R " + Math.round(root.data.shield-f3 * 100) + "%";
+                        pill-color: root.data.shield-f3 <= 0.2 ? Theme.status-err : Theme.accent;
+                    }
+                }
             }
         }
 

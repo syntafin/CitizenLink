@@ -86,7 +86,9 @@ pub fn is_hwnd_foreground(_hwnd: isize) -> bool {
 pub fn bring_hwnd_to_front(hwnd: isize) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        BringWindowToTop, GetWindowLongPtrW, IsIconic, SetForegroundWindow, SetWindowPos,
+        ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, WS_EX_TOPMOST,
     };
     let h = hwnd as HWND;
     unsafe {
@@ -96,12 +98,96 @@ pub fn bring_hwnd_to_front(hwnd: isize) {
             let _ = ShowWindow(h, SW_SHOW);
         }
         let _ = BringWindowToTop(h);
-        let _ = SetForegroundWindow(h);
+        if SetForegroundWindow(h) == 0 {
+            // EAC-safe Z-order raise when Windows foreground lock rejects SetForegroundWindow
+            let is_topmost = (GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST) != 0;
+            if !is_topmost {
+                let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetWindowPos(
+                    h,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                let _ = BringWindowToTop(h);
+                let _ = SetForegroundWindow(h);
+            }
+        }
     }
 }
 
 #[cfg(not(windows))]
 pub fn bring_hwnd_to_front(_hwnd: isize) {}
+
+#[cfg(windows)]
+fn is_token_elevated(process_handle: windows_sys::Win32::Foundation::HANDLE) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    unsafe {
+        if OpenProcessToken(process_handle, TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return None;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut TOKEN_ELEVATION as *mut core::ffi::c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        let _ = CloseHandle(token);
+        if ok != 0 {
+            Some(elevation.TokenIsElevated != 0)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn is_current_process_elevated() -> Option<bool> {
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    is_token_elevated(unsafe { GetCurrentProcess() })
+}
+
+#[cfg(windows)]
+pub fn is_process_elevated(pid: u32) -> Option<bool> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let result = is_token_elevated(handle);
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result
+}
+
+/// Returns `true` when `StarCitizen.exe` is running elevated while CitizenLink is not (UIPI blocks global hotkeys).
+#[cfg(windows)]
+pub fn is_star_citizen_elevation_mismatch() -> bool {
+    let Some(proc_info) = crate::log_watcher::find_star_citizen_process() else {
+        return false;
+    };
+    is_process_elevated(proc_info.pid) == Some(true)
+        && is_current_process_elevated() == Some(false)
+}
+
+#[cfg(not(windows))]
+pub fn is_star_citizen_elevation_mismatch() -> bool {
+    false
+}
 
 /// Applies EAC-safe external overlay Win32 extended styles (`TOPMOST | LAYERED | TOOLWINDOW`).
 /// Clears `WS_EX_NOACTIVATE` only when `allow_activate` is true (e.g. Quick-Lookup autofocus).
@@ -149,6 +235,7 @@ pub fn apply_overlay_styles_with_focus(
 
 /// Applies EAC-safe external overlay Win32 extended styles (`TOPMOST | LAYERED | TOOLWINDOW | NOACTIVATE`).
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn apply_overlay_styles(
     hwnd: windows_sys::Win32::Foundation::HWND,
     click_through: bool,
@@ -158,18 +245,10 @@ pub fn apply_overlay_styles(
 }
 
 /// Plays a subtle non-blocking system alert cue unless muted or in DND mode.
+#[allow(dead_code)]
 pub fn play_alert_cue(enabled: bool, manual_status: &str) {
     if !enabled || manual_status == "dnd" {
         return;
     }
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn Beep(dw_freq: u32, dw_duration: u32) -> i32;
-        }
-        std::thread::spawn(|| unsafe {
-            let _ = Beep(660, 90);
-        });
-    }
+    crate::alert_sound::play_sound_direct("medical", 0.75, "", true);
 }

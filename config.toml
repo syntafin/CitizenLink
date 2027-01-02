@@ -27,6 +27,12 @@ language = "auto"
 # Telemetrie-API nutzen (mit Fallback auf Game.log)
 use_telemetry = true
 
+# Ziel-Host & Port für Star Citizen Game Telemetry
+# Lokal: "127.0.0.1" | Netzwerk (PC1 -> PC2): z. B. "192.168.1.50" oder "gaming-pc.local"
+# Hinweis: Auf PC1 muss "Local Services Access = External" aktiviert sein (unverschlüsseltes LAN-gRPC).
+# telemetry_host = "127.0.0.1"
+# telemetry_port = 2942
+
 # Zu Fuß / EVA-Zustand anzeigen
 show_eva_and_on_foot = true
 

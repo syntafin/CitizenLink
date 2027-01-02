@@ -354,8 +354,13 @@ fn build_vitals_data(snap: Option<&TelemetrySnapshot>, lang: Language) -> Vitals
     }
 }
 
-fn build_ship_data(snap: Option<&TelemetrySnapshot>) -> ShipWidgetData {
+fn build_ship_data(
+    snap: Option<&TelemetrySnapshot>,
+    fleetyards: &crate::fleetyards::FleetYardsCache,
+    visual_cache: &mut Option<(crate::ship_visual::ShipVisualCacheKey, slint::Image)>,
+) -> ShipWidgetData {
     let Some(v) = snap.and_then(|s| s.vehicle.as_ref()) else {
+        *visual_cache = None;
         return ShipWidgetData::default();
     };
 
@@ -435,8 +440,40 @@ fn build_ship_data(snap: Option<&TelemetrySnapshot>) -> ShipWidgetData {
         None => "",
     };
 
+    let (resolved_slug, ship_img) = fleetyards.get_or_request_ship_image(
+        (!v.class_name.trim().is_empty()).then_some(v.class_name.as_str()),
+        (!v.display_name.trim().is_empty()).then_some(v.display_name.as_str()),
+        v.is_landed,
+    );
+    let spec = crate::ship_visual::ShipVisualSpec {
+        shields_ratio: v.shields_level,
+        shield_faces: v.shield_faces.clone(),
+        hull_ratio: v.health,
+        combat_alert: v.under_fire || v.missile_warning,
+        pulse_high: false,
+    };
+    let img_tag = if ship_img.is_some() {
+        resolved_slug.as_deref()
+    } else {
+        None
+    };
+    let cache_key = spec.cache_key(img_tag, v.is_landed);
+    let ship_visual = match visual_cache.as_ref() {
+        Some((k, img)) if k == &cache_key => img.clone(),
+        _ => {
+            let rendered = crate::ship_visual::render_ship_medallion(
+                &spec,
+                ship_img.as_deref(),
+            );
+            *visual_cache = Some((cache_key, rendered.clone()));
+            rendered
+        }
+    };
+
     ShipWidgetData {
         has_data: true,
+        has_visual: true,
+        ship_visual,
         name: if !v.display_name.is_empty() {
             v.display_name.clone()
         } else {
@@ -609,15 +646,18 @@ fn build_contract_data(snap: Option<&TelemetrySnapshot>) -> ContractWidgetData {
     let Some(c) = snap.and_then(|s| s.contract.as_ref()) else {
         return ContractWidgetData::default();
     };
-    let ratio = if c.objectives_total > 0 {
-        (c.objectives_completed as f32 / c.objectives_total as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let progress_text = if c.objectives_total > 0 {
-        format!("{} / {}", c.objectives_completed, c.objectives_total)
-    } else {
-        String::new()
+    let (ratio, progress_text) = match crate::telemetry::evaluate_contract_progress(
+        c.current_objective.as_deref(),
+        c.objectives_completed,
+        c.objectives_total,
+    ) {
+        crate::telemetry::ContractProgressDisplay::Exact { done, total } => (
+            (done as f32 / total as f32).clamp(0.0, 1.0),
+            format!("{done} / {total}"),
+        ),
+        crate::telemetry::ContractProgressDisplay::Completed => (1.0, "100%".to_string()),
+        crate::telemetry::ContractProgressDisplay::Sequential { .. }
+        | crate::telemetry::ContractProgressDisplay::None => (0.0, String::new()),
     };
     let expiry_text = c
         .ends_at_unix_ms
@@ -929,6 +969,7 @@ fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
             tel_state,
             TelemetryConnectionState::Disabled
                 | TelemetryConnectionState::MissingPassphrase
+                | TelemetryConnectionState::InvalidHost
                 | TelemetryConnectionState::Unauthenticated
         );
     let tel_connected = st.config.use_telemetry && tel_state == TelemetryConnectionState::Connected;
@@ -1121,12 +1162,17 @@ fn sync_ledger_ui(win: &MainWindow, st: &MainAppState, lang: Language) {
                 (1, Language::En) => "1 entry".to_string(),
                 (n, Language::En) => format!("{n} entries"),
             };
+            let proc_for_live = if st.config.is_remote_telemetry() {
+                None
+            } else {
+                st.active_proc
+            };
             LedgerSessionItem {
                 id: s.id.clone().into(),
                 selected: active_selected_sess.is_some_and(|sel| sel.id == s.id),
                 date_label: format_local_datetime(s.started_at_unix, lang).into(),
                 duration_label: format_duration_compact(s.duration_secs()).into(),
-                is_live: is_session_live(s, st.active_proc, tel_connected, now_unix),
+                is_live: is_session_live(s, proc_for_live, tel_connected, now_unix),
                 balance_range_text: format!(
                     "{} -> {} aUEC",
                     format_thousands(s.start_balance),
@@ -1289,6 +1335,8 @@ struct MainAppState {
     ledger_timeframe: LedgerTimeframe,
     ledger_tx_filter: TxFilter,
     ledger_confirm_clear: bool,
+    fleetyards: crate::fleetyards::FleetYardsCache,
+    ship_visual_cache: Option<(crate::ship_visual::ShipVisualCacheKey, slint::Image)>,
     tick: u32,
 }
 
@@ -1300,6 +1348,7 @@ impl MainAppState {
         let stored_pass = secret_store::load_passphrase();
         let telemetry = TelemetryClient::start(
             config.use_telemetry,
+            config.telemetry_host.clone(),
             config.telemetry_port,
             stored_pass,
         );
@@ -1358,6 +1407,8 @@ impl MainAppState {
             ledger_timeframe: LedgerTimeframe::All,
             ledger_tx_filter: TxFilter::All,
             ledger_confirm_clear: false,
+            fleetyards: crate::fleetyards::FleetYardsCache::new(),
+            ship_visual_cache: None,
             tick: 0,
         }
     }
@@ -1611,6 +1662,7 @@ impl MainAppState {
             self.config = Config::load(&cfg_path);
             self.telemetry.reconfigure(
                 self.config.use_telemetry,
+                self.config.telemetry_host.clone(),
                 self.config.telemetry_port,
                 secret_store::load_passphrase(),
             );
@@ -1971,10 +2023,18 @@ fn sync_main_window(
     } else {
         match st.telemetry.connection_state() {
             TelemetryConnectionState::Connected => (
-                match lang {
-                    Language::De => "Verbunden",
-                    Language::Fr => "Connecté",
-                    Language::En => "Connected",
+                if st.config.is_remote_telemetry() {
+                    match lang {
+                        Language::De => "Verbunden (LAN)",
+                        Language::Fr => "Connecté (LAN)",
+                        Language::En => "Connected (LAN)",
+                    }
+                } else {
+                    match lang {
+                        Language::De => "Verbunden",
+                        Language::Fr => "Connecté",
+                        Language::En => "Connected",
+                    }
                 },
                 1,
             ),
@@ -1985,6 +2045,14 @@ fn sync_main_window(
                     Language::En => "Disabled",
                 },
                 0,
+            ),
+            TelemetryConnectionState::InvalidHost => (
+                match lang {
+                    Language::De => "Adresse ungültig",
+                    Language::Fr => "Hôte invalide",
+                    Language::En => "Invalid host",
+                },
+                3,
             ),
             TelemetryConnectionState::Unauthenticated => (
                 match lang {
@@ -2071,7 +2139,11 @@ fn sync_main_window(
     // Widgets
     win.set_widget_rows(build_widget_rows(&st.config.widgets.enabled));
     win.set_vitals_data(build_vitals_data(live_snap.as_ref(), lang));
-    win.set_ship_data(build_ship_data(live_snap.as_ref()));
+    win.set_ship_data(build_ship_data(
+        live_snap.as_ref(),
+        &st.fleetyards,
+        &mut st.ship_visual_cache,
+    ));
     win.set_combat_data(build_combat_data(live_snap.as_ref()));
     win.set_quantum_data(build_quantum_data(live_snap.as_ref(), lang));
     win.set_contract_data(build_contract_data(live_snap.as_ref()));
@@ -3147,20 +3219,72 @@ fn apply_sync_state_to_main_window(
     win.set_sync_ships(ModelRc::new(VecModel::from(ships)));
 
     let mut contracts: Vec<SocialContractItem> = Vec::new();
+    let mut seen_auto: HashMap<String, usize> = HashMap::new();
+    struct AutoEntry {
+        title: String,
+        objective: Option<String>,
+        completed: u32,
+        total: u32,
+        pilots: Vec<String>,
+    }
+    let mut auto_entries: Vec<AutoEntry> = Vec::new();
     for m in &st.live_members {
         if let Some(c) = m.telemetry.as_ref().and_then(|t| t.contract.as_ref()) {
-            contracts.push(SocialContractItem {
-                ulid: "".into(),
-                title: c.title.as_str().into(),
-                meta: if c.total > 0 {
-                    format!("{} · {}/{}", m.name, c.completed, c.total).into()
-                } else {
-                    m.name.as_str().into()
-                },
-                is_auto: true,
-                completed: false,
-            });
+            let key = c.title.trim().to_lowercase();
+            if let Some(&idx) = seen_auto.get(&key) {
+                let entry = &mut auto_entries[idx];
+                if !entry.pilots.contains(&m.name) {
+                    entry.pilots.push(m.name.clone());
+                }
+                if c.completed > entry.completed || (c.completed == entry.completed && c.total > entry.total) {
+                    entry.completed = c.completed;
+                    entry.total = c.total;
+                }
+                if entry.objective.is_none() {
+                    entry.objective = c.objective.clone().filter(|o| !o.trim().is_empty());
+                }
+            } else {
+                seen_auto.insert(key, auto_entries.len());
+                auto_entries.push(AutoEntry {
+                    title: c.title.clone(),
+                    objective: c.objective.clone().filter(|o| !o.trim().is_empty()),
+                    completed: c.completed,
+                    total: c.total,
+                    pilots: vec![m.name.clone()],
+                });
+            }
         }
+    }
+    for e in auto_entries {
+        let mut meta_parts = Vec::new();
+        if !e.pilots.is_empty() {
+            meta_parts.push(e.pilots.join(", "));
+        }
+        match crate::telemetry::evaluate_contract_progress(
+            e.objective.as_deref(),
+            e.completed,
+            e.total,
+        ) {
+            crate::telemetry::ContractProgressDisplay::Exact { done, total } => {
+                meta_parts.push(format!("{done}/{total}"));
+            }
+            crate::telemetry::ContractProgressDisplay::Completed => {
+                meta_parts.push("Erledigt".to_string());
+            }
+            crate::telemetry::ContractProgressDisplay::Sequential { .. }
+            | crate::telemetry::ContractProgressDisplay::None => {}
+        }
+        let title = match e.objective {
+            Some(ref obj) if !obj.trim().is_empty() => format!("{} · {}", e.title, obj.trim()),
+            _ => e.title,
+        };
+        contracts.push(SocialContractItem {
+            ulid: "".into(),
+            title: title.into(),
+            meta: meta_parts.join(" · ").into(),
+            is_auto: true,
+            completed: false,
+        });
     }
     for c in &st.board.contracts {
         contracts.push(SocialContractItem {

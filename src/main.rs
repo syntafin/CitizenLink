@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alert_sound;
 mod alerts;
 mod autostart;
 mod blueprints;
@@ -8,6 +9,7 @@ mod discord;
 mod downed_ui;
 mod economy;
 mod economy_chart;
+mod fleetyards;
 mod hotkeys;
 mod i18n;
 mod ipc;
@@ -20,6 +22,7 @@ mod overlay_win32;
 mod parser;
 mod secret_store;
 mod settings_ui;
+mod ship_visual;
 mod single_instance;
 mod state;
 mod sync_client;
@@ -89,6 +92,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
         let mut discord = DiscordClient::new(config.discord_app_id.clone());
         let telemetry = TelemetryClient::start_with_recording(
             config.use_telemetry,
+            config.telemetry_host.clone(),
             config.telemetry_port,
             secret_store::load_passphrase(),
             true,
@@ -106,6 +110,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
 
         let mut last_process_check = Instant::now() - Duration::from_secs(10);
         let mut active_process: Option<StarCitizenProcess> = None;
+        let mut was_remote_connected = false;
         let mut was_discord_active = config.rich_presence_enabled;
 
         // Hintergrund-Updatecheck (5s nach Start, dann alle 6h)
@@ -135,12 +140,15 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 config = Config::load(&resolve_config_path());
                 telemetry.reconfigure(
                     config.use_telemetry,
+                    config.telemetry_host.clone(),
                     config.telemetry_port,
                     secret_store::load_passphrase(),
                 );
                 watcher = LogWatcher::new();
                 state.reset();
                 downed_trigger.reset();
+                active_process = None;
+                was_remote_connected = false;
                 discord.close();
                 discord = DiscordClient::new(config.discord_app_id.clone());
                 was_discord_active = config.rich_presence_enabled
@@ -175,7 +183,23 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 let _ = proxy.send_event(AppEvent::PresenceActiveChanged(discord_active));
             }
 
-            if config.require_running_process
+            let is_remote = config.is_remote_telemetry();
+            let remote_connected =
+                is_remote && cur_tel_state == TelemetryConnectionState::Connected;
+
+            if is_remote {
+                if remote_connected != was_remote_connected {
+                    was_remote_connected = remote_connected;
+                    watcher.reset();
+                    state.reset();
+                    downed_trigger.reset();
+                    if remote_connected {
+                        state.session_start = Some(chrono::Utc::now().timestamp());
+                    } else if config.require_running_process {
+                        discord.clear();
+                    }
+                }
+            } else if config.require_running_process
                 && last_process_check.elapsed() >= Duration::from_secs(2)
             {
                 let now_proc = find_star_citizen_process();
@@ -195,7 +219,11 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 last_process_check = Instant::now();
             }
 
-            let game_running = !config.require_running_process || active_process.is_some();
+            let game_running = if is_remote {
+                !config.require_running_process || remote_connected
+            } else {
+                !config.require_running_process || active_process.is_some()
+            };
             if game_running != last_game_running_for_overlay {
                 last_game_running_for_overlay = game_running;
                 if game_running && config.overlay.enabled && config.overlay.auto_show_in_game {
@@ -203,7 +231,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 }
             }
             if game_running {
-                let min_log_time = if config.require_running_process {
+                let min_log_time = if !is_remote && config.require_running_process {
                     active_process.and_then(|p| p.start_time)
                 } else {
                     None
@@ -211,7 +239,9 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 let (lines, reset) = watcher.poll_for_process(&config, min_log_time);
                 if reset {
                     state.reset();
-                    if config.require_running_process {
+                    if is_remote {
+                        state.session_start = Some(chrono::Utc::now().timestamp());
+                    } else if config.require_running_process {
                         state.session_start = active_process.and_then(|p| p.start_timestamp());
                     }
                 }
@@ -238,7 +268,11 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                                 .then_some(config.preferred_env.as_str())
                         })
                         .unwrap_or("LIVE");
-                    let proc_opt = active_process.or_else(find_star_citizen_process);
+                    let proc_opt = if is_remote {
+                        None
+                    } else {
+                        active_process.or_else(find_star_citizen_process)
+                    };
                     let mut changed = false;
                     for sample in balance_samples {
                         if economy_store.record_sample(sample, proc_opt, current_env) {
@@ -285,7 +319,8 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 }
                 if watcher.current_path().is_some()
                     || snap.is_some()
-                    || (config.require_running_process && active_process.is_some())
+                    || remote_connected
+                    || (!is_remote && config.require_running_process && active_process.is_some())
                 {
                     if discord_active {
                         let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
@@ -542,7 +577,7 @@ impl TrayApp {
 
     fn open_or_focus_main_window_internal(&self, tab: i32, toggle_if_foreground: bool) {
         overlay_win32::allow_any_foreground_window();
-        let clamped_tab = tab.clamp(0, 3);
+        let clamped_tab = tab.clamp(0, 4);
         if self.main_window_open.load(Ordering::SeqCst) {
             if toggle_if_foreground {
                 config::request_main_window_tab(clamped_tab);
@@ -562,6 +597,7 @@ impl TrayApp {
             1 => "--blueprints",
             2 => "--ledger",
             3 => "--groups",
+            4 => "--lookup",
             _ => "--app",
         };
 

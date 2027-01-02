@@ -791,8 +791,19 @@ pub fn build_discord_embed_payload(
             Language::En => "Active Contract",
         };
         let mut val = c.title.clone();
-        if c.objectives_total > 0 {
-            val.push_str(&format!(" ({}/{})", c.objectives_completed, c.objectives_total));
+        match crate::telemetry::evaluate_contract_progress(
+            c.current_objective.as_deref(),
+            c.objectives_completed,
+            c.objectives_total,
+        ) {
+            crate::telemetry::ContractProgressDisplay::Exact { done, total } => {
+                val.push_str(&format!(" ({done}/{total})"));
+            }
+            crate::telemetry::ContractProgressDisplay::Completed => {
+                val.push_str(" (✓)");
+            }
+            crate::telemetry::ContractProgressDisplay::Sequential { .. }
+            | crate::telemetry::ContractProgressDisplay::None => {}
         }
         if let Some(obj) = &c.current_objective {
             val.push_str(&format!("\n{obj}"));

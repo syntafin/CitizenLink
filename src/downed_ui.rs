@@ -179,10 +179,19 @@ fn sync_popup_ui(win: &DownedAlertWindow, st: &PopupState) {
         .contract
         .as_ref()
         .map(|c| {
-            if c.objectives_total > 0 {
-                format!("{} ({}/{})", c.title, c.objectives_completed, c.objectives_total)
-            } else {
-                c.title.clone()
+            match crate::telemetry::evaluate_contract_progress(
+                c.current_objective.as_deref(),
+                c.objectives_completed,
+                c.objectives_total,
+            ) {
+                crate::telemetry::ContractProgressDisplay::Exact { done, total } => {
+                    format!("{} ({done}/{total})", c.title)
+                }
+                crate::telemetry::ContractProgressDisplay::Completed => {
+                    format!("{} (✓)", c.title)
+                }
+                crate::telemetry::ContractProgressDisplay::Sequential { .. }
+                | crate::telemetry::ContractProgressDisplay::None => c.title.clone(),
             }
         })
         .unwrap_or_default();

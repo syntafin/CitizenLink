@@ -189,6 +189,8 @@ export struct VitalsWidgetData {
 
 export struct ShipWidgetData {
     has-data: bool,
+    has-visual: bool,
+    ship-visual: image,
     name: string,
     manufacturer: string,
     master-mode: string,
@@ -391,6 +393,8 @@ export struct UiTexts {
     hk-title: string,
     hk-desc: string,
     hk-hint: string,
+    hk-borderless-hint: string,
+    hk-elevation-warning: string,
     hk-btn-record: string,
     hk-btn-recording: string,
     hk-btn-clear: string,
@@ -403,6 +407,8 @@ export struct UiTexts {
     hk-overlay-visible-desc: string,
     hk-overlay-interactive-label: string,
     hk-overlay-interactive-desc: string,
+    hk-overlay-quick-lookup-label: string,
+    hk-overlay-quick-lookup-desc: string,
     hk-open-dashboard-label: string,
     hk-open-dashboard-desc: string,
     hk-open-blueprints-label: string,
@@ -411,6 +417,8 @@ export struct UiTexts {
     hk-open-ledger-desc: string,
     hk-open-groups-label: string,
     hk-open-groups-desc: string,
+    hk-open-lookup-label: string,
+    hk-open-lookup-desc: string,
     hk-open-settings-label: string,
     hk-open-settings-desc: string,
     hk-toggle-pause-label: string,
@@ -428,6 +436,13 @@ export struct UiTexts {
     sync-auto-away-label: string,
     sync-sound-label: string,
     sync-sound-desc: string,
+    sync-sound-preset-label: string,
+    sync-sound-volume-label: string,
+    sync-sound-test-btn: string,
+    sync-sound-file-label: string,
+    sync-sound-pick-btn: string,
+    sync-sound-downed-label: string,
+    sync-sound-injured-label: string,
     sync-privacy-title: string,
     sync-privacy-desc: string,
     sync-share-location: string,
@@ -452,6 +467,9 @@ export struct UiTexts {
     overlay-show-sos: string,
     overlay-show-shard: string,
     overlay-show-pings: string,
+    overlay-detached-tiles-label: string,
+    overlay-detached-tiles-desc: string,
+    overlay-reset-tiles-btn: string,
     btn-open-settings: string,
     btn-configure-bp-api: string,
     tools-title: string,
@@ -528,6 +546,17 @@ export struct UiTexts {
     // Telemetry tab
     use-telemetry-label: string,
     use-telemetry-desc: string,
+    tel-source-label: string,
+    tel-source-local: string,
+    tel-source-remote: string,
+    host-label: string,
+    host-placeholder: string,
+    remote-guide-title: string,
+    remote-guide-step1: string,
+    remote-guide-step2: string,
+    remote-guide-step3: string,
+    remote-guide-step4: string,
+    remote-security-warning: string,
     passphrase-title: string,
     passphrase-guide: string,
     passphrase-label: string,
@@ -805,6 +834,7 @@ export component NavItem inherits Rectangle {
 export component ChoicePill inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
+    in property <bool> enabled: true;
     in property <color> active-border: Theme.accent;
     in property <color> active-bg: Theme.accent-bg;
     callback clicked();
@@ -814,7 +844,8 @@ export component ChoicePill inherits Rectangle {
     border-radius: 6px;
     border-width: root.selected ? 1.5px : 1px;
     border-color: root.selected ? root.active-border : Theme.border-strong;
-    background: root.selected ? root.active-bg : (touch.has-hover ? Theme.bg-card-hover : #1f2228);
+    background: root.selected ? root.active-bg : (root.enabled && touch.has-hover ? Theme.bg-card-hover : #1f2228);
+    opacity: root.enabled ? 1.0 : 0.55;
     clip: true;
 
     HorizontalLayout {
@@ -842,8 +873,12 @@ export component ChoicePill inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
     }
 }
 
@@ -1098,6 +1133,8 @@ export component DiscordPreviewCard inherits Rectangle {
 
 export component PassphraseSection inherits Card {
     in property <UiTexts> tr;
+    in-out property <bool> telemetry-is-remote: false;
+    in-out property <string> host-text;
     in-out property <string> passphrase-text;
     in-out property <bool> show-passphrase;
     in property <bool> passphrase-saved-hint;
@@ -1107,6 +1144,8 @@ export component PassphraseSection inherits Card {
     in property <int> test-result-level; // 0=none, 1=ok, 2=warn, 3=err
     in property <bool> controls-enabled: true;
 
+    callback select-telemetry-mode(bool);
+    callback host-edited(string);
     callback passphrase-edited(string);
     callback toggle-show-passphrase();
     callback clear-passphrase();
@@ -1115,6 +1154,52 @@ export component PassphraseSection inherits Card {
 
     SectionTitle { text: root.tr.passphrase-title; }
     MutedText { text: root.tr.passphrase-guide; }
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        Text {
+            text: root.tr.tel-source-label;
+            font-size: 13px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+
+        ChoicePill {
+            label: root.tr.tel-source-local;
+            selected: !root.telemetry-is-remote;
+            enabled: root.controls-enabled;
+            clicked => { root.select-telemetry-mode(false); }
+        }
+
+        ChoicePill {
+            label: root.tr.tel-source-remote;
+            selected: root.telemetry-is-remote;
+            enabled: root.controls-enabled;
+            clicked => { root.select-telemetry-mode(true); }
+        }
+    }
+
+    if root.telemetry-is-remote : HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        Text {
+            text: root.tr.host-label;
+            font-size: 13px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+
+        LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.host-text;
+            placeholder-text: root.tr.host-placeholder;
+            enabled: root.controls-enabled;
+            edited(val) => { root.host-edited(val); }
+        }
+    }
 
     HorizontalLayout {
         spacing: 8px;

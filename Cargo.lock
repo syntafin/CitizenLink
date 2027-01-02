@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "citizenlink"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "chrono",
  "ctrlc",
@@ -2520,6 +2520,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",

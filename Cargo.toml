@@ -1,6 +1,6 @@
 [package]
 name = "citizenlink"
-version = "0.8.2"
+version = "0.8.3"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Star Citizen companion tray app for Discord Rich Presence, live telemetry, downed SOS alerts, and log integrations"
@@ -11,7 +11,7 @@ ctrlc = "3.4"
 discord-rich-presence = "0.2"
 futures-util = "0.3"
 slint = "1.19"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 regex = "1.11"
 sc-telemetry-client = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.5" }
 sc-telemetry-proto = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.5" }
@@ -38,6 +38,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_System_Com",
+    "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_Memory",
     "Win32_System_DataExchange",

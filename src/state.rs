@@ -474,16 +474,24 @@ impl PresenceState {
                         return None;
                     }
                     let c = tel?.contract.as_ref()?;
-                    if c.objectives_total > 0 {
-                        Some(format!(
-                            "{}: {} ({}/{})",
-                            tr.tel_contract_prefix,
-                            c.title,
-                            c.objectives_completed,
-                            c.objectives_total
-                        ))
-                    } else {
-                        Some(format!("{}: {}", tr.tel_contract_prefix, c.title))
+                    match crate::telemetry::evaluate_contract_progress(
+                        c.current_objective.as_deref(),
+                        c.objectives_completed,
+                        c.objectives_total,
+                    ) {
+                        crate::telemetry::ContractProgressDisplay::Exact { done, total } => {
+                            Some(format!(
+                                "{}: {} ({}/{})",
+                                tr.tel_contract_prefix, c.title, done, total
+                            ))
+                        }
+                        crate::telemetry::ContractProgressDisplay::Completed => {
+                            Some(format!("{}: {} (✓)", tr.tel_contract_prefix, c.title))
+                        }
+                        crate::telemetry::ContractProgressDisplay::Sequential { .. }
+                        | crate::telemetry::ContractProgressDisplay::None => {
+                            Some(format!("{}: {}", tr.tel_contract_prefix, c.title))
+                        }
                     }
                 }
                 PresenceBlock::CombatStatus => {
@@ -1218,7 +1226,15 @@ mod tests {
         assert!(rendered.details.contains("Stanton | EU (EU-042)"));
         assert!(rendered.details.contains("CrimeStat 3"));
         assert!(rendered.state.contains("Quantum → microTech (01:38)"));
-        assert!(rendered.state.contains("VHRT Group Bounty (2/3)"));
+        // Sequential HUD contract (2 done, 3 total = only 1 active) omits misleading "(2/3)"
+        assert!(rendered.state.contains("VHRT Group Bounty"));
+        assert!(!rendered.state.contains("(2/3)"));
+
+        // Inline counter or parallel objectives keep explicit "(4/6)"
+        snap.contract.as_mut().unwrap().current_objective =
+            Some("Deliver 4/6 SCU to Area18".to_string());
+        let rendered_exact = state.render_with_telemetry(Language::De, &cfg, Some(&snap));
+        assert!(rendered_exact.state.contains("VHRT Group Bounty (4/6)"));
     }
 
     #[test]

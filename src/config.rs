@@ -1,7 +1,7 @@
 use crate::alerts::DownedAlertConfig;
 use crate::blueprints::BlueprintConfig;
 use crate::layout::{PresenceBlock, PresenceLayout};
-use crate::telemetry::DEFAULT_TELEMETRY_PORT;
+use crate::telemetry::{DEFAULT_TELEMETRY_HOST, DEFAULT_TELEMETRY_PORT};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
@@ -149,6 +149,8 @@ pub struct Config {
     // Telemetrie-Verbindung (Passphrase wird niemals hier gespeichert, sondern DPAPI-verschlüsselt)
     #[serde(default = "default_true")]
     pub use_telemetry: bool,
+    #[serde(default = "default_telemetry_host")]
+    pub telemetry_host: String,
     #[serde(default = "default_telemetry_port")]
     pub telemetry_port: u16,
 
@@ -284,6 +286,16 @@ pub struct CitizenLinkSyncConfig {
     pub auto_away_minutes: u32,
     #[serde(default = "default_true")]
     pub overlay_sound_alerts: bool,
+    #[serde(default = "default_alert_sound_preset")]
+    pub alert_sound_preset: String,
+    #[serde(default = "default_alert_sound_volume")]
+    pub alert_sound_volume: f32,
+    #[serde(default)]
+    pub alert_sound_custom_path: String,
+    #[serde(default = "default_true")]
+    pub alert_sound_on_downed: bool,
+    #[serde(default = "default_true")]
+    pub alert_sound_on_injured: bool,
 
     // Granulare Privatsphäre-Toggles für aktive Sync-Gruppe
     #[serde(default = "default_true")]
@@ -318,6 +330,14 @@ fn default_auto_away_minutes() -> u32 {
     10
 }
 
+fn default_alert_sound_preset() -> String {
+    "medical".to_string()
+}
+
+fn default_alert_sound_volume() -> f32 {
+    0.75
+}
+
 impl Default for CitizenLinkSyncConfig {
     fn default() -> Self {
         Self {
@@ -328,6 +348,11 @@ impl Default for CitizenLinkSyncConfig {
             manual_status: default_manual_status(),
             auto_away_minutes: default_auto_away_minutes(),
             overlay_sound_alerts: true,
+            alert_sound_preset: default_alert_sound_preset(),
+            alert_sound_volume: default_alert_sound_volume(),
+            alert_sound_custom_path: String::new(),
+            alert_sound_on_downed: true,
+            alert_sound_on_injured: true,
             share_location: true,
             share_shard: true,
             share_ship: true,
@@ -337,6 +362,51 @@ impl Default for CitizenLinkSyncConfig {
             share_combat: true,
             share_downed_sos: true,
             share_crimestat: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OverlayTilePos {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OverlayTilesConfig {
+    #[serde(default = "default_tile_crew_pos")]
+    pub crew: OverlayTilePos,
+    #[serde(default = "default_tile_contracts_pos")]
+    pub contracts: OverlayTilePos,
+    #[serde(default = "default_tile_sos_pos")]
+    pub sos: OverlayTilePos,
+    #[serde(default = "default_tile_pings_pos")]
+    pub pings: OverlayTilePos,
+}
+
+fn default_tile_crew_pos() -> OverlayTilePos {
+    OverlayTilePos { x: 32, y: 120 }
+}
+
+fn default_tile_contracts_pos() -> OverlayTilePos {
+    OverlayTilePos { x: 452, y: 32 }
+}
+
+fn default_tile_sos_pos() -> OverlayTilePos {
+    OverlayTilePos { x: 452, y: 240 }
+}
+
+fn default_tile_pings_pos() -> OverlayTilePos {
+    OverlayTilePos { x: 452, y: 380 }
+}
+
+impl Default for OverlayTilesConfig {
+    fn default() -> Self {
+        Self {
+            crew: default_tile_crew_pos(),
+            contracts: default_tile_contracts_pos(),
+            sos: default_tile_sos_pos(),
+            pings: default_tile_pings_pos(),
         }
     }
 }
@@ -373,6 +443,10 @@ pub struct OverlayConfig {
     pub show_sos: bool,
     #[serde(default = "default_true")]
     pub show_shard_warning: bool,
+    #[serde(default)]
+    pub detached_tiles: bool,
+    #[serde(default)]
+    pub tiles: OverlayTilesConfig,
 }
 
 fn default_overlay_pos() -> i32 {
@@ -413,6 +487,8 @@ impl Default for OverlayConfig {
             show_pings: true,
             show_sos: true,
             show_shard_warning: true,
+            detached_tiles: false,
+            tiles: OverlayTilesConfig::default(),
         }
     }
 }
@@ -441,6 +517,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_telemetry_host() -> String {
+    DEFAULT_TELEMETRY_HOST.to_string()
+}
+
 fn default_telemetry_port() -> u16 {
     DEFAULT_TELEMETRY_PORT
 }
@@ -458,6 +538,7 @@ impl Default for Config {
             setup_completed: false,
             language: default_language(),
             use_telemetry: true,
+            telemetry_host: default_telemetry_host(),
             telemetry_port: default_telemetry_port(),
             show_location: true,
             show_region_or_shard: true,
@@ -488,6 +569,10 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn is_remote_telemetry(&self) -> bool {
+        self.use_telemetry && !crate::telemetry::is_loopback_host(&self.telemetry_host)
+    }
+
     pub fn enable_gate_for_block(&mut self, block: PresenceBlock) {
         match block {
             PresenceBlock::Location => self.show_location = true,
@@ -574,6 +659,12 @@ pub fn appdata_dir() -> Option<PathBuf> {
     env::var_os("APPDATA")
         .filter(|dir| !dir.is_empty())
         .map(|dir| PathBuf::from(dir).join(APPDATA_DIR_NAME))
+}
+
+pub fn cache_dir() -> PathBuf {
+    appdata_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("cache")
 }
 
 pub fn presence_paused_flag_path() -> PathBuf {
@@ -1038,6 +1129,7 @@ mod tests {
             setup_completed: true,
             language: "fr".to_string(),
             use_telemetry: false,
+            telemetry_host: "192.168.1.50".to_string(),
             telemetry_port: 3942,
             show_location: false,
             show_region_or_shard: false,
@@ -1075,6 +1167,7 @@ mod tests {
         assert!(!loaded.rich_presence_opt_out_notice_pending);
         assert_eq!(loaded.sc_base_dirs, vec![r"E:\Games\StarCitizen"]);
         assert_eq!(loaded.preferred_env, "PTU");
+        assert_eq!(loaded.telemetry_host, "192.168.1.50");
         assert_eq!(loaded.telemetry_port, 3942);
         assert!(!loaded.use_telemetry);
         assert!(loaded.show_contract);
@@ -1082,6 +1175,12 @@ mod tests {
         assert!(loaded.show_debug_perf);
         assert_eq!(loaded.layout.preset, LayoutPreset::Custom);
         assert_eq!(loaded.unknown_vehicle_mode, UnknownVehicleMode::Hide);
+        assert_eq!(loaded.sync.alert_sound_preset, "medical");
+        assert!((loaded.sync.alert_sound_volume - 0.75).abs() < 0.001);
+        assert!(loaded.sync.alert_sound_on_downed);
+        assert!(loaded.sync.alert_sound_on_injured);
+        assert!(!loaded.overlay.detached_tiles);
+        assert_eq!(loaded.overlay.tiles, OverlayTilesConfig::default());
     }
 
     #[test]
@@ -1102,6 +1201,7 @@ mod tests {
         assert_eq!(loaded.preferred_env, "LIVE");
         assert_eq!(loaded.language, "auto");
         assert!(loaded.use_telemetry);
+        assert_eq!(loaded.telemetry_host, DEFAULT_TELEMETRY_HOST);
         assert_eq!(loaded.telemetry_port, DEFAULT_TELEMETRY_PORT);
         assert!(loaded.show_location);
         assert!(loaded.show_operator_mode);
@@ -1248,5 +1348,26 @@ mod tests {
         let _ = fs::remove_file(&tmp_explicit);
         assert!(!explicit.rich_presence_enabled);
         assert!(!explicit.rich_presence_opt_out_notice_pending);
+    }
+
+    #[test]
+    fn is_remote_telemetry_detects_non_loopback_hosts() {
+        let mut cfg = Config::default();
+        assert!(!cfg.is_remote_telemetry());
+
+        cfg.telemetry_host = "localhost".to_string();
+        assert!(!cfg.is_remote_telemetry());
+
+        cfg.telemetry_host = "::1".to_string();
+        assert!(!cfg.is_remote_telemetry());
+
+        cfg.telemetry_host = "192.168.1.50".to_string();
+        assert!(cfg.is_remote_telemetry());
+
+        cfg.telemetry_host = "gaming-pc.local".to_string();
+        assert!(cfg.is_remote_telemetry());
+
+        cfg.use_telemetry = false;
+        assert!(!cfg.is_remote_telemetry());
     }
 }

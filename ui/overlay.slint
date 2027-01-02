@@ -10,6 +10,15 @@ export struct OverlayMemberCard {
     alert-badge: string,
     alert-level: int, // 0=none, 2=info/cyan, 3=warn/amber, 4=alert/red
     vehicle-line: string,
+    ship-name: string,
+    ship-mode-pill: string,
+    ship-speed-text: string,
+    has-medallion: bool,
+    medallion-image: image,
+    medallion-caption: string,
+    medallion-caption-level: int, // 0=muted, 1=ok, 2=cyan, 3=warn, 4=red
+    injury-level: int, // 0=normal, 1=injured, 2=downed/dead
+    injury-banner: string,
     location-line: string,
     has-hull: bool,
     hull-ratio: float,
@@ -38,6 +47,7 @@ export struct OverlayBoardShipOption {
 export struct OverlayContractItem {
     ulid: string,
     title: string,
+    objective: string,
     meta: string,
     is-auto: bool,
     completed: bool,
@@ -66,6 +76,626 @@ export struct OverlayGroupOption {
     selected: bool,
 }
 
+// Reusable SOS + Medical Emergency section
+component OverlaySosSection inherits VerticalLayout {
+    in property <[OverlaySosItem]> sos-items;
+    in property <[OverlayMemberCard]> members;
+    in property <bool> interactive-mode: false;
+    in property <bool> alert-pulse: false;
+    in property <bool> has-downed-member: false;
+    in property <string> downed-member-names: "";
+    callback claim-sos(string, bool);
+
+    spacing: 6px;
+
+    if root.has-downed-member : Rectangle {
+        border-radius: 6px;
+        background: root.alert-pulse ? #59121a : #3d0f15;
+        border-width: 2px;
+        border-color: root.alert-pulse ? #ff6b78 : Theme.status-err;
+
+        VerticalLayout {
+            padding: 9px;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: space-between;
+                Text {
+                    text: "NOTFALL · MEDIC BENÖTIGT";
+                    font-size: 11px;
+                    font-weight: 800;
+                    color: #ffecee;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "DOWNED";
+                    font-size: 10px;
+                    font-weight: 800;
+                    color: #ff9ea6;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.downed-member-names;
+                font-size: 12px;
+                font-weight: 700;
+                color: #ffffff;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    for sos in root.sos-items : Rectangle {
+        border-radius: 6px;
+        background: root.alert-pulse ? #4f1419 : #3d1619;
+        border-width: 1.5px;
+        border-color: root.alert-pulse ? #ff6b78 : Theme.status-err;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+                Text {
+                    text: "SOS: " + sos.pilot;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: #ff9ea6;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if sos.shard != "" : Text {
+                    text: sos.shard;
+                    font-size: 11px;
+                    color: Theme.text-primary;
+                }
+            }
+            if sos.location != "" : Text {
+                text: sos.location;
+                font-size: 12px;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+            if sos.rescuers != "" : Text {
+                text: "Rettung: " + sos.rescuers;
+                font-size: 11px;
+                color: Theme.status-ok;
+            }
+            if root.interactive-mode && sos.can-claim : Button {
+                text: sos.is-claimed-by-me ? "Rettung abbrechen" : "Übernehme Rettung";
+                height: 26px;
+                clicked => { root.claim-sos(sos.alert-id, !sos.is-claimed-by-me); }
+            }
+        }
+    }
+}
+
+// Reusable Crew & VerseMFD Ship/FPS Medallion section
+component OverlayMembersSection inherits VerticalLayout {
+    in property <[OverlayMemberCard]> members;
+    in property <bool> alert-pulse: false;
+
+    spacing: 6px;
+
+    for m in root.members : Rectangle {
+        border-radius: 6px;
+        background: m.injury-level == 2
+            ? (root.alert-pulse ? #4d131a : #381015)
+            : (m.injury-level == 1 ? #2d1a12 : #161b24);
+        border-width: m.injury-level == 2 ? 2px : (m.injury-level == 1 ? 1.5px : 1px);
+        border-color: m.injury-level == 2
+            ? (root.alert-pulse ? #ff6b78 : #ff4d5a)
+            : (m.injury-level == 1 ? #f59e0b : (m.is-alert ? Theme.status-err : (m.is-warn ? Theme.status-warn : #2e3542)));
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // High-visibility emergency banner strip for injured / downed members
+            if m.injury-banner != "" : Rectangle {
+                background: m.injury-level == 2
+                    ? (root.alert-pulse ? #c81e30 : #a31827)
+                    : #6b3d0d;
+                border-top-left-radius: 5px;
+                border-top-right-radius: 5px;
+                height: 21px;
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    Text {
+                        text: m.injury-banner;
+                        font-size: 10px;
+                        font-weight: 800;
+                        color: m.injury-level == 2 ? #ffecee : #ffe8b8;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+
+                // Row 1: Status dot + Name + Role + Status pill + Alert pill
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 7px;
+                        horizontal-stretch: 1;
+
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: m.status-level == 4 ? Theme.status-err
+                                : (m.status-level == 3 ? Theme.status-warn
+                                : (m.status-level == 2 ? Theme.accent
+                                : (m.status-level == 1 ? Theme.status-ok : #9aa5b6)));
+                        }
+
+                        Text {
+                            text: m.name;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: m.is-online ? Theme.text-primary : #9aa5b6;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+
+                        if m.role-text != "" : Text {
+                            text: m.role-text;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+
+                        if m.alert-badge != "" : Rectangle {
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: m.alert-level == 4 ? #3d1619
+                                : (m.alert-level == 3 ? #382910 : #102430);
+                            border-width: 1px;
+                            border-color: m.alert-level == 4 ? Theme.status-err
+                                : (m.alert-level == 3 ? Theme.status-warn : Theme.accent);
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                Text {
+                                    text: m.alert-badge;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: m.alert-level == 4 ? #ff9ea6
+                                        : (m.alert-level == 3 ? Theme.status-warn : Theme.accent);
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: m.status-level == 4 ? #3d1619
+                                : (m.status-level == 3 ? #382910
+                                : (m.status-level == 2 ? #102430
+                                : (m.status-level == 1 ? #132920 : #1d222c)));
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                Text {
+                                    text: m.status-label;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    color: m.status-level == 4 ? #ff9ea6
+                                        : (m.status-level == 3 ? Theme.status-warn
+                                        : (m.status-level == 2 ? Theme.accent
+                                        : (m.status-level == 1 ? Theme.status-ok : #b4bcc8)));
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // VerseMFD 2-column Medallion Block (Ships, Ground Vehicles, On-Foot/EVA/Downed FPS)
+                if m.has-medallion : HorizontalLayout {
+                    spacing: 11px;
+
+                    // Left: Circular Medallion (FleetYards top-down / FPS silhouette + ring) + caption
+                    VerticalLayout {
+                        width: 88px;
+                        spacing: 2px;
+                        alignment: center;
+
+                        Image {
+                            source: m.medallion-image;
+                            width: 82px;
+                            height: 82px;
+                            image-fit: contain;
+                            horizontal-alignment: center;
+                        }
+
+                        if m.medallion-caption != "" : Text {
+                            text: m.medallion-caption;
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: m.medallion-caption-level == 4 ? #ff9ea6
+                                : (m.medallion-caption-level == 3 ? Theme.status-warn
+                                : (m.medallion-caption-level == 2 ? #62ceff
+                                : (m.medallion-caption-level == 1 ? Theme.status-ok : Theme.text-secondary)));
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Right: Telemetry readout
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 5px;
+                        alignment: center;
+
+                        // Ship name + mode pill
+                        if m.ship-name != "" : HorizontalLayout {
+                            spacing: 6px;
+                            alignment: space-between;
+                            Text {
+                                text: m.ship-name;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            if m.ship-mode-pill != "" : Rectangle {
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 3px;
+                                background: #102430;
+                                border-width: 1px;
+                                border-color: #2c516b;
+                                HorizontalLayout {
+                                    padding-left: 5px;
+                                    padding-right: 5px;
+                                    Text {
+                                        text: m.ship-mode-pill;
+                                        font-size: 9px;
+                                        font-weight: 700;
+                                        color: #8ad6ff;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Hull bar (ships & ground vehicles)
+                        if m.has-hull : HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "HÜLLE";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Theme.text-secondary;
+                                width: 38px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                height: 6px;
+                                y: (parent.height - self.height) / 2;
+                                horizontal-stretch: 1;
+                                border-radius: 3px;
+                                background: #262e3a;
+                                Rectangle {
+                                    x: 0px;
+                                    width: parent.width * max(0.0, min(1.0, m.hull-ratio));
+                                    height: parent.height;
+                                    border-radius: 3px;
+                                    background: m.hull-ratio < 0.4 ? Theme.status-err
+                                        : (m.hull-ratio < 0.7 ? Theme.status-warn : Theme.status-ok);
+                                }
+                            }
+                            Text {
+                                text: m.hull-text;
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                width: 32px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Fuel & boost readout
+                        if m.fuel-text != "" : Text {
+                            text: m.fuel-text;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                        }
+
+                        // Speed readout
+                        if m.ship-speed-text != "" : Text {
+                            text: m.ship-speed-text;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #c8d3e3;
+                        }
+
+                        // FPS / EVA Vitals bars
+                        if m.has-vitals && !m.has-hull : VerticalLayout {
+                            spacing: 5px;
+                            if m.hp-text != "" : HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "HP";
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    color: m.injury-level > 0 ? #ff9ea6 : Theme.text-secondary;
+                                    width: 24px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    height: 6px;
+                                    y: (parent.height - self.height) / 2;
+                                    horizontal-stretch: 1;
+                                    border-radius: 3px;
+                                    background: #262e3a;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * max(0.0, min(1.0, m.hp-ratio));
+                                        height: parent.height;
+                                        border-radius: 3px;
+                                        background: m.injury-level == 2 ? Theme.status-err
+                                            : (m.injury-level == 1 ? Theme.status-warn : Theme.status-ok);
+                                    }
+                                }
+                                Text {
+                                    text: m.hp-text;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: m.injury-level > 0 ? #ffecee : Theme.text-primary;
+                                    width: 32px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if m.o2-text != "" : Text {
+                                text: m.o2-text;
+                                font-size: 11px;
+                                font-weight: m.low-vitals ? 700 : 400;
+                                color: m.low-vitals ? Theme.status-warn : Theme.text-secondary;
+                            }
+                        }
+
+                        // Activity / fallback line
+                        if !m.has-hull && m.vehicle-line != "" : Text {
+                            text: m.vehicle-line;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Compact fallback for non-medallion members (offline / menu / loading)
+                if !m.has-medallion && m.vehicle-line != "" : Text {
+                    text: m.vehicle-line;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    overflow: elide;
+                }
+
+                // Footer: Location + Client/Server FPS / Ping
+                if m.location-line != "" || m.metrics-line != "" : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: m.location-line;
+                        font-size: 11px;
+                        color: Theme.text-secondary;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if m.metrics-line != "" : Text {
+                        text: m.metrics-line;
+                        font-size: 10px;
+                        color: #9aa5b6;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Reusable Contracts section (2-line layout showing actual current objective)
+component OverlayContractsSection inherits Rectangle {
+    in property <[OverlayContractItem]> contracts;
+    in property <bool> interactive-mode: false;
+    callback toggle-contract(string, bool);
+
+    private property <bool> collapsed: false;
+
+    border-radius: 6px;
+    background: #161b24;
+    border-width: 1px;
+    border-color: #2e3542;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+
+        TouchArea {
+            height: 20px;
+            clicked => { root.collapsed = !root.collapsed; }
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Aufträge (" + root.contracts.length + ")";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.collapsed ? "+" : "−";
+                    font-size: 13px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if !root.collapsed : VerticalLayout {
+            spacing: 6px;
+            for ct in root.contracts : VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: (ct.completed ? "Erledigt: " : "• ") + ct.title;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: ct.completed ? #9aa5b6 : Theme.text-primary;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if ct.meta != "" : Rectangle {
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: ct.is-auto ? #102430 : #1d222c;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            Text {
+                                text: ct.meta;
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: ct.is-auto ? Theme.accent : #b4bcc8;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if root.interactive-mode && !ct.is-auto : Button {
+                        text: ct.completed ? "Öffnen" : "Fertig";
+                        height: 22px;
+                        clicked => { root.toggle-contract(ct.ulid, !ct.completed); }
+                    }
+                }
+                if ct.objective != "" : Text {
+                    text: ct.objective;
+                    font-size: 11px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// Reusable Quick-Ping Ticker section
+component OverlayPingsSection inherits VerticalLayout {
+    in property <[OverlayPingItem]> pings;
+
+    spacing: 4px;
+    for p in root.pings : Rectangle {
+        border-radius: 6px;
+        background: #161b24;
+        border-width: 1px;
+        border-color: p.level == 4 ? Theme.status-err
+            : (p.level == 3 ? Theme.status-warn : Theme.accent);
+
+        HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            alignment: space-between;
+
+            Text {
+                text: p.sender + ": " + p.text;
+                font-size: 12px;
+                font-weight: 600;
+                color: p.level == 4 ? #ff9ea6
+                    : (p.level == 3 ? Theme.status-warn : Theme.accent);
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+
+            if p.age-text != "" : Text {
+                text: p.age-text;
+                font-size: 11px;
+                color: #9aa5b6;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// Draggable tile header bar for detached satellite windows
+component TileDragHeader inherits Rectangle {
+    in property <string> label;
+    callback drag-delta(length, length);
+
+    private property <length> start-x;
+    private property <length> start-y;
+
+    height: 24px;
+    border-radius: 4px;
+    background: #1a2433;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: space-between;
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: 700;
+            color: Theme.accent;
+            vertical-alignment: center;
+        }
+        Text {
+            text: "Ziehen";
+            font-size: 10px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: grab;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down {
+                root.start-x = self.mouse-x;
+                root.start-y = self.mouse-y;
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.drag-delta(self.mouse-x - root.start-x, self.mouse-y - root.start-y);
+            }
+        }
+    }
+}
+
 export component OverlayWindow inherits Window {
     title: "CitizenLink Overlay";
     no-frame: true;
@@ -76,6 +706,10 @@ export component OverlayWindow inherits Window {
     max-width: 560px;
 
     in property <bool> interactive-mode: false;
+    in property <bool> detached-tiles: false;
+    in property <bool> alert-pulse: false;
+    in property <bool> has-downed-member: false;
+    in property <string> downed-member-names: "";
     in property <bool> connected: false;
     in property <string> group-name: "Keine aktive Gruppe";
     in property <int> syncing-count: 0;
@@ -131,6 +765,8 @@ export component OverlayWindow inherits Window {
     callback respond-ready-check(bool);
     callback send-ping(string);
     callback hide-overlay();
+    callback toggle-detached-tiles();
+    callback reset-tile-positions();
     callback submit-quick-lookup(string);
     callback close-quick-lookup();
     callback dismiss-kos-alert();
@@ -138,12 +774,11 @@ export component OverlayWindow inherits Window {
 
     private property <length> drag-start-x;
     private property <length> drag-start-y;
-    private property <bool> contracts-collapsed: false;
 
     Rectangle {
         border-radius: 8px;
         border-width: 1px;
-        border-color: root.interactive-mode ? Theme.accent : #2e3542;
+        border-color: root.interactive-mode ? Theme.accent : (root.has-downed-member && !root.detached-tiles ? Theme.status-err : #2e3542);
         background: #10141bf0;
 
         VerticalLayout {
@@ -240,10 +875,10 @@ export component OverlayWindow inherits Window {
                         spacing: 6px;
                         alignment: space-between;
                         Text {
-                            text: "⚠ KoS-KONTAKT: " + root.kos-alert-handle;
+                            text: "KoS-KONTAKT: " + root.kos-alert-handle;
                             font-size: 12px;
                             font-weight: 700;
-                            color: #ff8a8a;
+                            color: #ff9ea6;
                             overflow: elide;
                             horizontal-stretch: 1;
                             vertical-alignment: center;
@@ -343,7 +978,7 @@ export component OverlayWindow inherits Window {
                     if root.quick-lookup-error != "" : Text {
                         text: root.quick-lookup-error;
                         font-size: 11px;
-                        color: #ff8a8a;
+                        color: #ff9ea6;
                         wrap: word-wrap;
                     }
 
@@ -370,13 +1005,13 @@ export component OverlayWindow inherits Window {
                                     text: root.quick-lookup-standing;
                                     font-size: 11px;
                                     font-weight: 600;
-                                    color: root.quick-lookup-is-kos ? #ff8a8a : Theme.accent;
+                                    color: root.quick-lookup-is-kos ? #ff9ea6 : Theme.accent;
                                 }
                             }
                             if root.quick-lookup-is-kos && root.quick-lookup-kos-text != "" : Text {
                                 text: root.quick-lookup-kos-text;
                                 font-size: 11px;
-                                color: #ff8a8a;
+                                color: #ff9ea6;
                                 wrap: word-wrap;
                             }
                             if root.quick-lookup-top-note != "" : Text {
@@ -414,6 +1049,21 @@ export component OverlayWindow inherits Window {
                             text: "Ausblenden";
                             height: 24px;
                             clicked => { root.hide-overlay(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            text: root.detached-tiles ? "Kacheln verbinden" : "In Kacheln zerlegen";
+                            height: 24px;
+                            primary: root.detached-tiles;
+                            clicked => { root.toggle-detached-tiles(); }
+                        }
+                        if root.detached-tiles : Button {
+                            text: "Positionen zurücksetzen";
+                            height: 24px;
+                            clicked => { root.reset-tile-positions(); }
                         }
                     }
 
@@ -499,53 +1149,15 @@ export component OverlayWindow inherits Window {
                 }
             }
 
-            // Downed SOS Alert Banners
-            if root.show-sos && root.sos-items.length > 0 : VerticalLayout {
-                spacing: 6px;
-                for sos in root.sos-items : Rectangle {
-                    border-radius: 6px;
-                    background: #3d1619;
-                    border-width: 1px;
-                    border-color: Theme.status-err;
-
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 4px;
-                        HorizontalLayout {
-                            alignment: space-between;
-                            spacing: 8px;
-                            Text {
-                                text: "SOS: " + sos.pilot;
-                                font-size: 13px;
-                                font-weight: 700;
-                                color: #ff8a8a;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                            if sos.shard != "" : Text {
-                                text: sos.shard;
-                                font-size: 11px;
-                                color: Theme.text-primary;
-                            }
-                        }
-                        if sos.location != "" : Text {
-                            text: sos.location;
-                            font-size: 12px;
-                            color: Theme.text-primary;
-                            wrap: word-wrap;
-                        }
-                        if sos.rescuers != "" : Text {
-                            text: "Rettung: " + sos.rescuers;
-                            font-size: 11px;
-                            color: Theme.status-ok;
-                        }
-                        if root.interactive-mode && sos.can-claim : Button {
-                            text: sos.is-claimed-by-me ? "Rettung abbrechen" : "Übernehme Rettung";
-                            height: 26px;
-                            clicked => { root.claim-sos(sos.alert-id, !sos.is-claimed-by-me); }
-                        }
-                    }
-                }
+            // Inline SOS section (only when not detached)
+            if !root.detached-tiles && root.show-sos && (root.sos-items.length > 0 || root.has-downed-member) : OverlaySosSection {
+                sos-items: root.sos-items;
+                members: root.members;
+                interactive-mode: root.interactive-mode;
+                alert-pulse: root.alert-pulse;
+                has-downed-member: root.has-downed-member;
+                downed-member-names: root.downed-member-names;
+                claim-sos(id, claim) => { root.claim-sos(id, claim); }
             }
 
             // Ready-Check Banner
@@ -614,368 +1226,202 @@ export component OverlayWindow inherits Window {
                 }
             }
 
-            // One tile per group member
-            if root.show-ships && root.members.length > 0 : VerticalLayout {
-                spacing: 6px;
-                for m in root.members : Rectangle {
-                    border-radius: 6px;
-                    background: #161b24;
-                    border-width: 1px;
-                    border-color: m.is-alert ? Theme.status-err : (m.is-warn ? Theme.status-warn : #2e3542);
-
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 5px;
-
-                        // Row 1: Status dot + Name + Role + Status pill + Alert pill
-                        HorizontalLayout {
-                            spacing: 7px;
-                            alignment: space-between;
-
-                            HorizontalLayout {
-                                spacing: 7px;
-                                horizontal-stretch: 1;
-
-                                Rectangle {
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: 4px;
-                                    y: (parent.height - self.height) / 2;
-                                    background: m.status-level == 4 ? Theme.status-err
-                                        : (m.status-level == 3 ? Theme.status-warn
-                                        : (m.status-level == 2 ? Theme.accent
-                                        : (m.status-level == 1 ? Theme.status-ok : #9aa5b6)));
-                                }
-
-                                Text {
-                                    text: m.name;
-                                    font-size: 13px;
-                                    font-weight: 700;
-                                    color: m.is-online ? Theme.text-primary : #9aa5b6;
-                                    overflow: elide;
-                                    vertical-alignment: center;
-                                }
-
-                                if m.role-text != "" : Text {
-                                    text: m.role-text;
-                                    font-size: 11px;
-                                    color: Theme.text-secondary;
-                                    overflow: elide;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 5px;
-
-                                if m.alert-badge != "" : Rectangle {
-                                    height: 20px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 4px;
-                                    background: m.alert-level == 4 ? #3d1619
-                                        : (m.alert-level == 3 ? #382910 : #102430);
-                                    border-width: 1px;
-                                    border-color: m.alert-level == 4 ? Theme.status-err
-                                        : (m.alert-level == 3 ? Theme.status-warn : Theme.accent);
-                                    HorizontalLayout {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        Text {
-                                            text: m.alert-badge;
-                                            font-size: 11px;
-                                            font-weight: 700;
-                                            color: m.alert-level == 4 ? #ff8a8a
-                                                : (m.alert-level == 3 ? Theme.status-warn : Theme.accent);
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    height: 20px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 4px;
-                                    background: m.status-level == 4 ? #3d1619
-                                        : (m.status-level == 3 ? #382910
-                                        : (m.status-level == 2 ? #102430
-                                        : (m.status-level == 1 ? #132920 : #1d222c)));
-                                    HorizontalLayout {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        Text {
-                                            text: m.status-label;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            color: m.status-level == 4 ? #ff8a8a
-                                                : (m.status-level == 3 ? Theme.status-warn
-                                                : (m.status-level == 2 ? Theme.accent
-                                                : (m.status-level == 1 ? Theme.status-ok : #b4bcc8)));
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Row 2: Active ship / ground vehicle / activity
-                        if m.vehicle-line != "" : Text {
-                            text: m.vehicle-line;
-                            font-size: 12px;
-                            font-weight: 600;
-                            color: Theme.text-primary;
-                            overflow: elide;
-                        }
-
-                        // Row 3: Hull / Shields bars + Fuel readout
-                        if m.has-hull || m.has-shields || m.fuel-text != "" : HorizontalLayout {
-                            spacing: 10px;
-                            alignment: space-between;
-
-                            if m.has-hull : HorizontalLayout {
-                                spacing: 5px;
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: "Hülle";
-                                    font-size: 11px;
-                                    color: Theme.text-secondary;
-                                    vertical-alignment: center;
-                                }
-                                Rectangle {
-                                    height: 5px;
-                                    y: (parent.height - self.height) / 2;
-                                    horizontal-stretch: 1;
-                                    border-radius: 2px;
-                                    background: #262e3a;
-                                    Rectangle {
-                                        x: 0px;
-                                        width: parent.width * m.hull-ratio;
-                                        height: parent.height;
-                                        border-radius: 2px;
-                                        background: m.hull-ratio < 0.4 ? Theme.status-err
-                                            : (m.hull-ratio < 0.7 ? Theme.status-warn : Theme.status-ok);
-                                    }
-                                }
-                                Text {
-                                    text: m.hull-text;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: Theme.text-primary;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            if m.has-shields : HorizontalLayout {
-                                spacing: 5px;
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: "Schild";
-                                    font-size: 11px;
-                                    color: Theme.text-secondary;
-                                    vertical-alignment: center;
-                                }
-                                Rectangle {
-                                    height: 5px;
-                                    y: (parent.height - self.height) / 2;
-                                    horizontal-stretch: 1;
-                                    border-radius: 2px;
-                                    background: #262e3a;
-                                    Rectangle {
-                                        x: 0px;
-                                        width: parent.width * m.shields-ratio;
-                                        height: parent.height;
-                                        border-radius: 2px;
-                                        background: Theme.accent;
-                                    }
-                                }
-                                Text {
-                                    text: m.shields-text;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: Theme.text-primary;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            if m.fuel-text != "" && !m.has-hull && !m.has-shields : Text {
-                                text: m.fuel-text;
-                                font-size: 11px;
-                                color: Theme.text-secondary;
-                            }
-                        }
-
-                        if m.fuel-text != "" && (m.has-hull || m.has-shields) : Text {
-                            text: m.fuel-text;
-                            font-size: 11px;
-                            color: Theme.text-secondary;
-                        }
-
-                        // Row 4: On-foot / EVA / Low Vitals
-                        if m.has-vitals && (!m.has-hull || m.low-vitals || m.is-alert) : HorizontalLayout {
-                            spacing: 8px;
-                            alignment: space-between;
-
-                            if m.hp-text != "" : HorizontalLayout {
-                                spacing: 5px;
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: "HP";
-                                    font-size: 11px;
-                                    color: m.low-vitals ? #ff8a8a : Theme.text-secondary;
-                                    vertical-alignment: center;
-                                }
-                                Rectangle {
-                                    height: 5px;
-                                    y: (parent.height - self.height) / 2;
-                                    horizontal-stretch: 1;
-                                    border-radius: 2px;
-                                    background: #262e3a;
-                                    Rectangle {
-                                        x: 0px;
-                                        width: parent.width * m.hp-ratio;
-                                        height: parent.height;
-                                        border-radius: 2px;
-                                        background: m.low-vitals ? Theme.status-err : Theme.status-ok;
-                                    }
-                                }
-                                Text {
-                                    text: m.hp-text;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: m.low-vitals ? #ff8a8a : Theme.text-primary;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            if m.o2-text != "" : Text {
-                                text: m.o2-text;
-                                font-size: 11px;
-                                font-weight: m.low-vitals ? 700 : 400;
-                                color: m.low-vitals ? Theme.status-warn : Theme.text-secondary;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        // Row 5: Location + FPS / Server FPS / Ping
-                        if m.location-line != "" || m.metrics-line != "" : HorizontalLayout {
-                            spacing: 8px;
-                            alignment: space-between;
-                            Text {
-                                text: m.location-line;
-                                font-size: 11px;
-                                color: Theme.text-secondary;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                            if m.metrics-line != "" : Text {
-                                text: m.metrics-line;
-                                font-size: 11px;
-                                color: #9aa5b6;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
+            // Inline hint when detached
+            if root.detached-tiles && root.interactive-mode : Text {
+                text: "Kacheln sind getrennt und können einzeln verschoben werden.";
+                font-size: 11px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
             }
 
-            // Contracts
-            if root.show-contracts && root.contracts.length > 0 : Rectangle {
-                border-radius: 6px;
-                background: #161b24;
-                border-width: 1px;
-                border-color: #2e3542;
-
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 5px;
-                    TouchArea {
-                        height: 20px;
-                        clicked => { root.contracts-collapsed = !root.contracts-collapsed; }
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text {
-                                text: "Aufträge (" + root.contracts.length + ")";
-                                font-size: 11px;
-                                font-weight: 700;
-                                color: Theme.text-secondary;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: root.contracts-collapsed ? "+" : "−";
-                                font-size: 13px;
-                                color: Theme.text-secondary;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-
-                    if !root.contracts-collapsed : VerticalLayout {
-                        spacing: 4px;
-                        for ct in root.contracts : HorizontalLayout {
-                            spacing: 8px;
-                            alignment: space-between;
-                            Text {
-                                text: (ct.completed ? "Erledigt: " : "• ") + ct.title;
-                                font-size: 12px;
-                                color: ct.completed ? #9aa5b6 : Theme.text-primary;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            if ct.meta != "" : Text {
-                                text: ct.meta;
-                                font-size: 11px;
-                                font-weight: 600;
-                                color: ct.is-auto ? Theme.accent : #b4bcc8;
-                                vertical-alignment: center;
-                            }
-                            if root.interactive-mode && !ct.is-auto : Button {
-                                text: ct.completed ? "Öffnen" : "Fertig";
-                                height: 22px;
-                                clicked => { root.toggle-contract(ct.ulid, !ct.completed); }
-                            }
-                        }
-                    }
-                }
+            // Inline Crew section (only when not detached)
+            if !root.detached-tiles && root.show-ships && root.members.length > 0 : OverlayMembersSection {
+                members: root.members;
+                alert-pulse: root.alert-pulse;
             }
 
-            // Quick-Ping Ticker (localized, with relative age)
-            if root.show-pings && root.pings.length > 0 : VerticalLayout {
-                spacing: 4px;
-                for p in root.pings : Rectangle {
-                    border-radius: 6px;
-                    background: #161b24;
-                    border-width: 1px;
-                    border-color: p.level == 4 ? Theme.status-err
-                        : (p.level == 3 ? Theme.status-warn : Theme.accent);
+            // Inline Contracts section (only when not detached)
+            if !root.detached-tiles && root.show-contracts && root.contracts.length > 0 : OverlayContractsSection {
+                contracts: root.contracts;
+                interactive-mode: root.interactive-mode;
+                toggle-contract(ulid, done) => { root.toggle-contract(ulid, done); }
+            }
 
-                    HorizontalLayout {
-                        padding-left: 9px;
-                        padding-right: 9px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 8px;
-                        alignment: space-between;
+            // Inline Pings section (only when not detached)
+            if !root.detached-tiles && root.show-pings && root.pings.length > 0 : OverlayPingsSection {
+                pings: root.pings;
+            }
+        }
+    }
+}
 
-                        Text {
-                            text: p.sender + ": " + p.text;
-                            font-size: 12px;
-                            font-weight: 600;
-                            color: p.level == 4 ? #ff8a8a
-                                : (p.level == 3 ? Theme.status-warn : Theme.accent);
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
+// Detached satellite tile: Crew & Ships
+export component OverlayCrewTileWindow inherits Window {
+    title: "CitizenLink Overlay - Crew";
+    no-frame: true;
+    always-on-top: true;
+    background: #10141bf0;
+    preferred-width: 400px;
+    min-width: 340px;
+    max-width: 560px;
 
-                        if p.age-text != "" : Text {
-                            text: p.age-text;
-                            font-size: 11px;
-                            color: #9aa5b6;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
+    in property <bool> interactive-mode: false;
+    in property <bool> alert-pulse: false;
+    in property <[OverlayMemberCard]> members;
+    callback drag-window(length, length);
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.interactive-mode ? Theme.accent : #2e3542;
+        background: #10141bf0;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            if root.interactive-mode : TileDragHeader {
+                label: "Crew & Schiffe";
+                drag-delta(dx, dy) => { root.drag-window(dx, dy); }
+            }
+            if root.members.length > 0 : OverlayMembersSection {
+                members: root.members;
+                alert-pulse: root.alert-pulse;
+            }
+            if root.members.length == 0 : Text {
+                text: "Keine Gruppenmitglieder online.";
+                font-size: 11px;
+                color: Theme.text-muted;
+            }
+        }
+    }
+}
+
+// Detached satellite tile: Contracts
+export component OverlayContractsTileWindow inherits Window {
+    title: "CitizenLink Overlay - Aufträge";
+    no-frame: true;
+    always-on-top: true;
+    background: #10141bf0;
+    preferred-width: 360px;
+    min-width: 280px;
+    max-width: 520px;
+
+    in property <bool> interactive-mode: false;
+    in property <[OverlayContractItem]> contracts;
+    callback drag-window(length, length);
+    callback toggle-contract(string, bool);
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.interactive-mode ? Theme.accent : #2e3542;
+        background: #10141bf0;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            if root.interactive-mode : TileDragHeader {
+                label: "Aufträge";
+                drag-delta(dx, dy) => { root.drag-window(dx, dy); }
+            }
+            if root.contracts.length > 0 : OverlayContractsSection {
+                contracts: root.contracts;
+                interactive-mode: root.interactive-mode;
+                toggle-contract(ulid, done) => { root.toggle-contract(ulid, done); }
+            }
+            if root.contracts.length == 0 : Text {
+                text: "Keine aktiven Aufträge.";
+                font-size: 11px;
+                color: Theme.text-muted;
+            }
+        }
+    }
+}
+
+// Detached satellite tile: SOS & Medical Emergencies
+export component OverlaySosTileWindow inherits Window {
+    title: "CitizenLink Overlay - SOS";
+    no-frame: true;
+    always-on-top: true;
+    background: #10141bf0;
+    preferred-width: 360px;
+    min-width: 280px;
+    max-width: 520px;
+
+    in property <bool> interactive-mode: false;
+    in property <bool> alert-pulse: false;
+    in property <bool> has-downed-member: false;
+    in property <string> downed-member-names: "";
+    in property <[OverlaySosItem]> sos-items;
+    in property <[OverlayMemberCard]> members;
+    callback drag-window(length, length);
+    callback claim-sos(string, bool);
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.interactive-mode ? Theme.accent : (root.has-downed-member || root.sos-items.length > 0 ? Theme.status-err : #2e3542);
+        background: #10141bf0;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            if root.interactive-mode : TileDragHeader {
+                label: "SOS & Notfälle";
+                drag-delta(dx, dy) => { root.drag-window(dx, dy); }
+            }
+            if root.sos-items.length > 0 || root.has-downed-member : OverlaySosSection {
+                sos-items: root.sos-items;
+                members: root.members;
+                interactive-mode: root.interactive-mode;
+                alert-pulse: root.alert-pulse;
+                has-downed-member: root.has-downed-member;
+                downed-member-names: root.downed-member-names;
+                claim-sos(id, claim) => { root.claim-sos(id, claim); }
+            }
+            if root.sos-items.length == 0 && !root.has-downed-member : Text {
+                text: "Keine aktiven Notfälle.";
+                font-size: 11px;
+                color: Theme.text-muted;
+            }
+        }
+    }
+}
+
+// Detached satellite tile: Quick Pings
+export component OverlayPingsTileWindow inherits Window {
+    title: "CitizenLink Overlay - Pings";
+    no-frame: true;
+    always-on-top: true;
+    background: #10141bf0;
+    preferred-width: 340px;
+    min-width: 260px;
+    max-width: 500px;
+
+    in property <bool> interactive-mode: false;
+    in property <[OverlayPingItem]> pings;
+    callback drag-window(length, length);
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.interactive-mode ? Theme.accent : #2e3542;
+        background: #10141bf0;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            if root.interactive-mode : TileDragHeader {
+                label: "Quick-Pings";
+                drag-delta(dx, dy) => { root.drag-window(dx, dy); }
+            }
+            if root.pings.length > 0 : OverlayPingsSection {
+                pings: root.pings;
+            }
+            if root.pings.length == 0 : Text {
+                text: "Keine aktuellen Pings.";
+                font-size: 11px;
+                color: Theme.text-muted;
             }
         }
     }

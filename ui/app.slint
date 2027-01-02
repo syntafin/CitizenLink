@@ -1,4 +1,4 @@
-import { Button, Switch, ComboBox, LineEdit, ScrollView, AboutSlint } from "std-widgets.slint";
+import { Button, Switch, ComboBox, LineEdit, ScrollView, Slider, AboutSlint } from "std-widgets.slint";
 import {
     Theme,
     ScDirItem,
@@ -57,6 +57,10 @@ import {
     OverlayPingItem,
     OverlayGroupOption,
     OverlayWindow,
+    OverlayCrewTileWindow,
+    OverlayContractsTileWindow,
+    OverlaySosTileWindow,
+    OverlayPingsTileWindow,
 } from "overlay.slint";
 
 export {
@@ -101,6 +105,10 @@ export {
     OverlayPingItem,
     OverlayGroupOption,
     OverlayWindow,
+    OverlayCrewTileWindow,
+    OverlayContractsTileWindow,
+    OverlaySosTileWindow,
+    OverlayPingsTileWindow,
 }
 
 component BlockSlotList inherits Rectangle {
@@ -322,6 +330,8 @@ export component SettingsWindow inherits Window {
 
     // Telemetry properties
     in-out property <bool> use-telemetry;
+    in-out property <bool> telemetry-is-remote: false;
+    in-out property <string> host-text;
     in-out property <string> passphrase-text;
     in-out property <bool> show-passphrase;
     in property <bool> passphrase-saved-hint;
@@ -423,6 +433,8 @@ export component SettingsWindow inherits Window {
     callback select-timer(int);
 
     callback toggle-use-telemetry(bool);
+    callback select-telemetry-mode(bool);
+    callback host-edited(string);
     callback passphrase-edited(string);
     callback toggle-show-passphrase();
     callback clear-passphrase();
@@ -503,6 +515,12 @@ export component SettingsWindow inherits Window {
     in property <int> sync-test-level; // 0=muted, 1=ok, 2=err
     in-out property <string> sync-auto-away-text;
     in-out property <bool> sync-sound-alerts: true;
+    in-out property <int> sync-sound-preset-index: 0;
+    in-out property <float> sync-sound-volume: 0.75;
+    in-out property <string> sync-sound-custom-path: "";
+    in-out property <bool> sync-sound-on-downed: true;
+    in-out property <bool> sync-sound-on-injured: true;
+    in-out property <bool> overlay-detached-tiles: false;
     in-out property <bool> sync-share-location: true;
     in-out property <bool> sync-share-shard: true;
     in-out property <bool> sync-share-ship: true;
@@ -531,14 +549,19 @@ export component SettingsWindow inherits Window {
     callback sync-token-clear();
     callback sync-test-connection();
     callback sync-toggle-overlay();
+    callback test-alert-sound();
+    callback pick-alert-sound-file();
+    callback reset-overlay-tile-positions();
 
     // Hotkeys properties (tab 9)
     in-out property <string> hk-open-dashboard;
     in-out property <string> hk-open-blueprints;
     in-out property <string> hk-open-ledger;
     in-out property <string> hk-open-groups;
+    in-out property <string> hk-open-lookup;
     in-out property <string> hk-open-settings;
     in-out property <string> hk-toggle-pause;
+    in property <bool> hk-elevation-mismatch: false;
     in property <int> hk-recording-slot: -1;
 
     callback hk-toggle-record(int);
@@ -1067,6 +1090,8 @@ export component SettingsWindow inherits Window {
 
                         PassphraseSection {
                             tr: root.tr;
+                            telemetry-is-remote <=> root.telemetry-is-remote;
+                            host-text <=> root.host-text;
                             passphrase-text <=> root.passphrase-text;
                             show-passphrase <=> root.show-passphrase;
                             passphrase-saved-hint: root.passphrase-saved-hint;
@@ -1075,6 +1100,8 @@ export component SettingsWindow inherits Window {
                             test-result-text: root.test-result-text;
                             test-result-level: root.test-result-level;
                             controls-enabled: root.use-telemetry;
+                            select-telemetry-mode(remote) => { root.select-telemetry-mode(remote); }
+                            host-edited(v) => { root.host-edited(v); }
                             passphrase-edited(v) => { root.passphrase-edited(v); }
                             toggle-show-passphrase => { root.toggle-show-passphrase(); }
                             clear-passphrase => { root.clear-passphrase(); }
@@ -1082,7 +1109,7 @@ export component SettingsWindow inherits Window {
                             test-connection => { root.test-connection(); }
                         }
 
-                        Card {
+                        if !root.telemetry-is-remote : Card {
                             SectionTitle { text: root.tr.cfg-title; }
 
                             if root.telemetry-channels.length == 0 : MutedText {
@@ -1132,6 +1159,65 @@ export component SettingsWindow inherits Window {
                                 font-size: 12px;
                                 color: Theme.status-ok;
                                 wrap: word-wrap;
+                            }
+                        }
+
+                        if root.telemetry-is-remote : Card {
+                            SectionTitle { text: root.tr.remote-guide-title; }
+
+                            for step-row in [
+                                { num: "1", text: root.tr.remote-guide-step1 },
+                                { num: "2", text: root.tr.remote-guide-step2 },
+                                { num: "3", text: root.tr.remote-guide-step3 },
+                                { num: "4", text: root.tr.remote-guide-step4 },
+                            ] : HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+
+                                Rectangle {
+                                    width: 22px;
+                                    height: 22px;
+                                    border-radius: 11px;
+                                    background: Theme.accent-bg;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+
+                                    Text {
+                                        text: step-row.num;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: Theme.accent;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Text {
+                                    text: step-row.text;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            Rectangle {
+                                background: #1b1e23;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: Theme.status-warn;
+
+                                HorizontalLayout {
+                                    padding: 10px;
+
+                                    Text {
+                                        text: root.tr.remote-security-warning;
+                                        font-size: 12px;
+                                        color: Theme.status-warn;
+                                        wrap: word-wrap;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1359,6 +1445,74 @@ export component SettingsWindow inherits Window {
                                 description: root.tr.sync-sound-desc;
                                 checked <=> root.sync-sound-alerts;
                             }
+
+                            if root.sync-sound-alerts : VerticalLayout {
+                                spacing: 8px;
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        width: 190px;
+                                        spacing: 4px;
+                                        Text { text: root.tr.sync-sound-preset-label; font-size: 12px; color: Theme.text-secondary; }
+                                        ComboBox {
+                                            model: ["Medic-Alarm", "Sirene", "Zweiton-Gong", "Doppel-Piep", "Eigene WAV-Datei", "Aus"];
+                                            current-index <=> root.sync-sound-preset-index;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text {
+                                            text: root.tr.sync-sound-volume-label + " (" + Math.round(root.sync-sound-volume * 100) + "%)";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Slider {
+                                                horizontal-stretch: 1;
+                                                minimum: 0.0;
+                                                maximum: 1.0;
+                                                value <=> root.sync-sound-volume;
+                                            }
+                                            Button {
+                                                text: root.tr.sync-sound-test-btn;
+                                                height: 28px;
+                                                clicked => { root.test-alert-sound(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.sync-sound-preset-index == 4 : HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.sync-sound-custom-path;
+                                        placeholder-text: root.tr.sync-sound-file-label;
+                                    }
+                                    Button {
+                                        text: root.tr.sync-sound-pick-btn;
+                                        height: 28px;
+                                        clicked => { root.pick-alert-sound-file(); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 16px;
+                                    SettingToggleRow {
+                                        horizontal-stretch: 1;
+                                        label: root.tr.sync-sound-downed-label;
+                                        checked <=> root.sync-sound-on-downed;
+                                    }
+                                    SettingToggleRow {
+                                        horizontal-stretch: 1;
+                                        label: root.tr.sync-sound-injured-label;
+                                        checked <=> root.sync-sound-on-injured;
+                                    }
+                                }
+                            }
                         }
 
                         Card {
@@ -1433,6 +1587,21 @@ export component SettingsWindow inherits Window {
                             SettingToggleRow { label: root.tr.overlay-show-pings; checked <=> root.overlay-show-pings; }
 
                             Rectangle { height: 1px; background: Theme.border-subtle; }
+                            SettingToggleRow {
+                                label: root.tr.overlay-detached-tiles-label;
+                                description: root.tr.overlay-detached-tiles-desc;
+                                checked <=> root.overlay-detached-tiles;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: root.tr.overlay-reset-tiles-btn;
+                                    height: 28px;
+                                    clicked => { root.reset-overlay-tile-positions(); }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
                             Text {
                                 text: "RSI Lookup & KoS-Alarme";
                                 font-size: 13px;
@@ -1502,6 +1671,31 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
+
+                            Text {
+                                text: root.tr.hk-borderless-hint;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.hk-elevation-mismatch : Rectangle {
+                            background: #1b1e23;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.status-warn;
+
+                            HorizontalLayout {
+                                padding: 10px;
+
+                                Text {
+                                    text: root.tr.hk-elevation-warning;
+                                    font-size: 12px;
+                                    color: Theme.status-warn;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
 
                         Card {
@@ -1533,6 +1727,21 @@ export component SettingsWindow inherits Window {
                                 btn-clear: root.tr.hk-btn-clear;
                                 toggle-record => { root.hk-toggle-record(1); }
                                 clear => { root.hk-clear(1); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-overlay-quick-lookup-label;
+                                description: root.tr.hk-overlay-quick-lookup-desc;
+                                value <=> root.lookup-hotkey-quick;
+                                placeholder: "Ctrl+Alt+L";
+                                is-recording: root.hk-recording-slot == 8;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(8); }
+                                clear => { root.hk-clear(8); }
                             }
                         }
 
@@ -1595,6 +1804,21 @@ export component SettingsWindow inherits Window {
                                 btn-clear: root.tr.hk-btn-clear;
                                 toggle-record => { root.hk-toggle-record(5); }
                                 clear => { root.hk-clear(5); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                            HotkeyRow {
+                                label: root.tr.hk-open-lookup-label;
+                                description: root.tr.hk-open-lookup-desc;
+                                value <=> root.hk-open-lookup;
+                                placeholder: "Alt+Shift+K";
+                                is-recording: root.hk-recording-slot == 9;
+                                btn-record: root.tr.hk-btn-record;
+                                btn-recording: root.tr.hk-btn-recording;
+                                btn-clear: root.tr.hk-btn-clear;
+                                toggle-record => { root.hk-toggle-record(9); }
+                                clear => { root.hk-clear(9); }
                             }
 
                             Rectangle { height: 1px; background: Theme.border-subtle; }
@@ -2307,6 +2531,8 @@ export component OnboardingWindow inherits Window {
     in property <bool> dir-feedback-ok: false;
 
     // Step 2: Telemetry
+    in-out property <bool> telemetry-is-remote: false;
+    in-out property <string> host-text;
     in-out property <string> passphrase-text;
     in-out property <bool> show-passphrase;
     in property <bool> passphrase-saved-hint;
@@ -2353,6 +2579,8 @@ export component OnboardingWindow inherits Window {
     callback add-sc-dir();
     callback auto-detect-dirs();
     callback remove-sc-dir(int);
+    callback select-telemetry-mode(bool);
+    callback host-edited(string);
     callback passphrase-edited(string);
     callback toggle-show-passphrase();
     callback clear-passphrase();
@@ -2456,7 +2684,7 @@ export component OnboardingWindow inherits Window {
                 if root.step == 1 : VerticalLayout {
                     spacing: 12px;
 
-                    Card {
+                    if !root.telemetry-is-remote : Card {
                         SectionTitle { text: root.tr.ob-tel-guide-title; }
 
                         for step-row in [
@@ -2497,8 +2725,69 @@ export component OnboardingWindow inherits Window {
                         }
                     }
 
+                    if root.telemetry-is-remote : Card {
+                        SectionTitle { text: root.tr.remote-guide-title; }
+
+                        for step-row in [
+                            { num: "1", text: root.tr.remote-guide-step1 },
+                            { num: "2", text: root.tr.remote-guide-step2 },
+                            { num: "3", text: root.tr.remote-guide-step3 },
+                            { num: "4", text: root.tr.remote-guide-step4 },
+                        ] : HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 11px;
+                                background: Theme.accent-bg;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+
+                                Text {
+                                    text: step-row.num;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.accent;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: step-row.text;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+
+                        Rectangle {
+                            background: #1b1e23;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.status-warn;
+
+                            HorizontalLayout {
+                                padding: 10px;
+
+                                Text {
+                                    text: root.tr.remote-security-warning;
+                                    font-size: 12px;
+                                    color: Theme.status-warn;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
                     PassphraseSection {
                         tr: root.tr;
+                        telemetry-is-remote <=> root.telemetry-is-remote;
+                        host-text <=> root.host-text;
                         passphrase-text <=> root.passphrase-text;
                         show-passphrase <=> root.show-passphrase;
                         passphrase-saved-hint: root.passphrase-saved-hint;
@@ -2506,6 +2795,8 @@ export component OnboardingWindow inherits Window {
                         is-testing: root.is-testing;
                         test-result-text: root.test-result-text;
                         test-result-level: root.test-result-level;
+                        select-telemetry-mode(remote) => { root.select-telemetry-mode(remote); }
+                        host-edited(v) => { root.host-edited(v); }
                         passphrase-edited(v) => { root.passphrase-edited(v); }
                         toggle-show-passphrase => { root.toggle-show-passphrase(); }
                         clear-passphrase => { root.clear-passphrase(); }

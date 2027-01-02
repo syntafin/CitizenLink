@@ -21,17 +21,121 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 #[cfg(not(test))]
 use std::path::PathBuf;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
+pub const DEFAULT_TELEMETRY_HOST: &str = "127.0.0.1";
 pub const DEFAULT_TELEMETRY_PORT: u16 = 2942;
 const STALE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(not(test))]
 const SESSION_ECONOMY_FILE_NAME: &str = "session_economy.json";
+const REMOTE_SESSION_BASELINE_GAP_SECS: i64 = 15 * 60;
+
+// --- Host-Validierung & Adressierung ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryHostError {
+    Empty,
+    ContainsPort,
+    InvalidSyntax,
+}
+
+pub fn validate_telemetry_host(raw: &str) -> Result<String, TelemetryHostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_TELEMETRY_HOST.to_string());
+    }
+
+    if trimmed.bytes().any(|b| {
+        b.is_ascii_control()
+            || b.is_ascii_whitespace()
+            || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@')
+    }) {
+        return Err(TelemetryHostError::InvalidSyntax);
+    }
+
+    if let Ok(ip4) = Ipv4Addr::from_str(trimmed) {
+        return Ok(ip4.to_string());
+    }
+
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return Ipv6Addr::from_str(inner)
+            .map(|ip6| ip6.to_string())
+            .map_err(|_| TelemetryHostError::InvalidSyntax);
+    }
+
+    if let Ok(ip6) = Ipv6Addr::from_str(trimmed) {
+        return Ok(ip6.to_string());
+    }
+
+    if trimmed.contains(':') {
+        return Err(TelemetryHostError::ContainsPort);
+    }
+
+    if trimmed.len() > 253
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.starts_with('-')
+        || trimmed.ends_with('-')
+    {
+        return Err(TelemetryHostError::InvalidSyntax);
+    }
+
+    for label in trimmed.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(TelemetryHostError::InvalidSyntax);
+        }
+    }
+
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_remote_telemetry_host(raw: &str) -> Result<String, TelemetryHostError> {
+    if raw.trim().is_empty() {
+        return Err(TelemetryHostError::Empty);
+    }
+    validate_telemetry_host(raw)
+}
+
+pub fn is_loopback_host(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let lower = unbracketed.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    IpAddr::from_str(unbracketed).is_ok_and(|ip| ip.is_loopback())
+}
+
+pub fn format_telemetry_addr(host: &str, port: u16) -> String {
+    let clean_host =
+        validate_telemetry_host(host).unwrap_or_else(|_| DEFAULT_TELEMETRY_HOST.to_string());
+    let clean_port = normalize_port(port);
+    if Ipv6Addr::from_str(&clean_host).is_ok() {
+        format!("[{clean_host}]:{clean_port}")
+    } else {
+        format!("{clean_host}:{clean_port}")
+    }
+}
 
 // --- Normalisierte Domänen-Typen ---
 
@@ -40,6 +144,7 @@ pub enum TelemetryConnectionState {
     #[default]
     Disabled,
     MissingPassphrase,
+    InvalidHost,
     Connecting,
     Connected,
     Unauthenticated,
@@ -280,6 +385,87 @@ pub struct ContractTelemetry {
     pub objectives_completed: u32,
     pub objectives_total: u32,
     pub ends_at_unix_ms: Option<i64>,
+}
+
+/// Honest progress classification for Star Citizen's sequential HUD objectives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractProgressDisplay {
+    Completed,
+    Exact { done: u32, total: u32 },
+    Sequential { completed: u32 },
+    None,
+}
+
+/// Extracts an inline `done/total` counter from a localized objective text (e.g. `"Deliver 3/5 SCU"`),
+/// rejecting dates such as `01/02/2027` and invalid ratios.
+pub fn extract_inline_objective_progress(text: &str) -> Option<(u32, u32)> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?:^|[\s(\[])(\d{1,4})\s*/\s*(\d{1,4})(?:$|[\s)\]:.,])")
+            .expect("valid contract progress regex")
+    });
+
+    for cap in re.captures_iter(text) {
+        let m = cap.get(0)?;
+        let before = &text[..m.start()];
+        let after = &text[m.end()..];
+        if before.ends_with('/') || after.starts_with('/') {
+            continue;
+        }
+        let done: u32 = cap.get(1)?.as_str().parse().ok()?;
+        let total: u32 = cap.get(2)?.as_str().parse().ok()?;
+        if total > 1 && done <= total {
+            return Some((done, total));
+        }
+    }
+    None
+}
+
+/// Classifies contract objective progress so sequential HUD updates (`1/2` = 1 done + 1 active)
+/// do not display a misleading 50% bar.
+pub fn evaluate_contract_progress(
+    objective: Option<&str>,
+    completed: u32,
+    total: u32,
+) -> ContractProgressDisplay {
+    if total > 0 && completed >= total {
+        return ContractProgressDisplay::Completed;
+    }
+    if let Some((done, t)) = objective.and_then(extract_inline_objective_progress) {
+        return ContractProgressDisplay::Exact { done, total: t };
+    }
+    if total > completed.saturating_add(1) {
+        return ContractProgressDisplay::Exact {
+            done: completed,
+            total,
+        };
+    }
+    if total > 0 || completed > 0 {
+        return ContractProgressDisplay::Sequential { completed };
+    }
+    ContractProgressDisplay::None
+}
+
+/// Formats remaining time for a contract deadline (`ends_at_unix_ms`) as a compact label.
+pub fn format_contract_countdown(ends_at_unix_ms: Option<i64>, now_unix_ms: i64) -> Option<String> {
+    let end = ends_at_unix_ms?;
+    let rem_secs = (end - now_unix_ms) / 1000;
+    if rem_secs <= 0 {
+        return None;
+    }
+    if rem_secs >= 3600 {
+        let h = rem_secs / 3600;
+        let m = (rem_secs % 3600) / 60;
+        Some(format!("{h}h {m}m"))
+    } else if rem_secs >= 60 {
+        let m = rem_secs / 60;
+        Some(format!("{m}m"))
+    } else {
+        Some(format!("{rem_secs}s"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -887,6 +1073,7 @@ impl TelemetrySnapshot {
 #[derive(Clone, PartialEq, Eq)]
 struct ClientConfig {
     enabled: bool,
+    host: String,
     port: u16,
     passphrase: Option<String>,
 }
@@ -903,18 +1090,26 @@ pub struct TelemetryClient {
 }
 
 impl TelemetryClient {
-    pub fn start(initially_enabled: bool, port: u16, passphrase: Option<String>) -> Self {
-        Self::start_with_recording(initially_enabled, port, passphrase, false)
+    pub fn start(
+        initially_enabled: bool,
+        host: String,
+        port: u16,
+        passphrase: Option<String>,
+    ) -> Self {
+        Self::start_with_recording(initially_enabled, host, port, passphrase, false)
     }
 
     pub fn start_with_recording(
         initially_enabled: bool,
+        host: String,
         port: u16,
         passphrase: Option<String>,
         record_balance_events: bool,
     ) -> Self {
         let initial_state = if !initially_enabled {
             TelemetryConnectionState::Disabled
+        } else if validate_telemetry_host(&host).is_err() {
+            TelemetryConnectionState::InvalidHost
         } else if passphrase.as_deref().unwrap_or("").trim().is_empty() {
             TelemetryConnectionState::MissingPassphrase
         } else {
@@ -923,6 +1118,7 @@ impl TelemetryClient {
 
         let config = Arc::new(Mutex::new(ClientConfig {
             enabled: initially_enabled,
+            host,
             port: normalize_port(port),
             passphrase,
         }));
@@ -979,9 +1175,16 @@ impl TelemetryClient {
         std::mem::take(&mut *guard)
     }
 
-    pub fn reconfigure(&self, enabled: bool, port: u16, passphrase: Option<String>) {
+    pub fn reconfigure(
+        &self,
+        enabled: bool,
+        host: String,
+        port: u16,
+        passphrase: Option<String>,
+    ) {
         let next = ClientConfig {
             enabled,
+            host,
             port: normalize_port(port),
             passphrase,
         };
@@ -1046,6 +1249,10 @@ struct PersistedSessionEconomy {
     sc_pid: u32,
     sc_start_ts: Option<i64>,
     initial_uec_balance: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen_ts: Option<i64>,
 }
 
 #[cfg(not(test))]
@@ -1074,6 +1281,8 @@ fn resolve_or_store_session_baseline_at(
         sc_pid: proc_info.pid,
         sc_start_ts,
         initial_uec_balance: current_balance,
+        remote_host: None,
+        last_seen_ts: None,
     };
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1086,10 +1295,66 @@ fn resolve_or_store_session_baseline_at(
     current_balance
 }
 
+fn resolve_or_store_remote_session_baseline_at(
+    path: &Path,
+    remote_host: &str,
+    now_unix: i64,
+    current_balance: i64,
+) -> i64 {
+    let mut baseline = current_balance;
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(saved) = serde_json::from_str::<PersistedSessionEconomy>(&raw) {
+            let host_matches = saved
+                .remote_host
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(remote_host));
+            let within_gap = saved
+                .last_seen_ts
+                .is_some_and(|ts| (now_unix - ts).abs() <= REMOTE_SESSION_BASELINE_GAP_SECS);
+            if saved.sc_pid == 0 && host_matches && within_gap && saved.initial_uec_balance > 0 {
+                baseline = saved.initial_uec_balance;
+            }
+        }
+    }
+
+    let record = PersistedSessionEconomy {
+        sc_pid: 0,
+        sc_start_ts: None,
+        initial_uec_balance: baseline,
+        remote_host: Some(remote_host.to_string()),
+        last_seen_ts: Some(now_unix),
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&record) {
+        let _ = fs::write(path, serialized);
+    }
+    baseline
+}
+
 fn resolve_session_uec_baseline(
     current_balance: i64,
     in_memory_baseline: &mut Option<i64>,
+    remote_host: Option<&str>,
 ) -> i64 {
+    #[cfg(not(test))]
+    if let Some(host) = remote_host {
+        if let Some(path) = session_economy_path() {
+            let baseline = resolve_or_store_remote_session_baseline_at(
+                &path,
+                host,
+                Utc::now().timestamp(),
+                current_balance,
+            );
+            *in_memory_baseline = Some(baseline);
+            return baseline;
+        }
+        return *in_memory_baseline.get_or_insert(current_balance);
+    }
+
     #[cfg(not(test))]
     if let (Some(path), Some(proc_info)) = (session_economy_path(), find_star_citizen_process()) {
         let baseline = resolve_or_store_session_baseline_at(&path, proc_info, current_balance);
@@ -1097,6 +1362,7 @@ fn resolve_session_uec_baseline(
         return baseline;
     }
 
+    let _ = remote_host;
     *in_memory_baseline.get_or_insert(current_balance)
 }
 
@@ -1137,6 +1403,7 @@ fn vehicle_context_label(snap: &TelemetrySnapshot) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 async fn run_lossless_session(
     addr: &str,
+    remote_host: Option<&str>,
     passphrase: &Passphrase,
     config_dirty: &AtomicBool,
     shutdown: &AtomicBool,
@@ -1249,6 +1516,7 @@ async fn run_lossless_session(
                                     let baseline = resolve_session_uec_baseline(
                                         cur_balance,
                                         session_initial_uec,
+                                        remote_host,
                                     );
                                     local_state.initial_uec_balance = Some(baseline);
                                     baseline_resolved = true;
@@ -1345,6 +1613,7 @@ async fn run_telemetry_supervisor(
             .map(|g| g.clone())
             .unwrap_or(ClientConfig {
                 enabled: false,
+                host: DEFAULT_TELEMETRY_HOST.to_string(),
                 port: DEFAULT_TELEMETRY_PORT,
                 passphrase: None,
             });
@@ -1356,6 +1625,14 @@ async fn run_telemetry_supervisor(
             }
             continue;
         }
+
+        let Ok(valid_host) = validate_telemetry_host(&cfg.host) else {
+            set_conn_state(&connection_state, TelemetryConnectionState::InvalidHost);
+            while !shutdown.load(Ordering::SeqCst) && !config_dirty.load(Ordering::SeqCst) {
+                wake.notified().await;
+            }
+            continue;
+        };
 
         let Some(parsed) = cfg
             .passphrase
@@ -1372,7 +1649,8 @@ async fn run_telemetry_supervisor(
             continue;
         };
 
-        let addr = format!("127.0.0.1:{}", cfg.port);
+        let addr = format_telemetry_addr(&valid_host, cfg.port);
+        let remote_host_key = (!is_loopback_host(&valid_host)).then_some(valid_host.as_str());
         let mut attempt: u32 = 0;
         let mut session_initial_uec: Option<i64> = None;
 
@@ -1382,6 +1660,7 @@ async fn run_telemetry_supervisor(
 
             match run_lossless_session(
                 &addr,
+                remote_host_key,
                 &parsed,
                 &config_dirty,
                 &shutdown,
@@ -1435,6 +1714,7 @@ async fn run_telemetry_supervisor(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TelemetryTestOutcome {
     Connected { action_count: usize },
+    InvalidHost,
     InvalidPassphraseFormat,
     MissingPassphrase,
     Unauthenticated,
@@ -1442,7 +1722,16 @@ pub enum TelemetryTestOutcome {
     OtherError(String),
 }
 
-pub fn test_connection_blocking(port: u16, raw_passphrase: &str) -> TelemetryTestOutcome {
+pub fn test_connection_blocking(
+    host: &str,
+    port: u16,
+    raw_passphrase: &str,
+) -> TelemetryTestOutcome {
+    let valid_host = match validate_telemetry_host(host) {
+        Ok(h) => h,
+        Err(_) => return TelemetryTestOutcome::InvalidHost,
+    };
+
     let parsed = match Passphrase::parse(raw_passphrase) {
         Ok(Some(p)) => p,
         Ok(None) => return TelemetryTestOutcome::MissingPassphrase,
@@ -1456,10 +1745,13 @@ pub fn test_connection_blocking(port: u16, raw_passphrase: &str) -> TelemetryTes
         return TelemetryTestOutcome::OtherError("Tokio Runtime konnte nicht gestartet werden.".to_string());
     };
 
-    let addr = format!("127.0.0.1:{}", normalize_port(port));
+    let addr = format_telemetry_addr(&valid_host, port);
     rt.block_on(async move {
         let link = match connect(&addr, Some(&parsed)).await {
             Ok(l) => l,
+            Err(ClientError::InvalidEndpoint { .. }) => {
+                return TelemetryTestOutcome::InvalidHost;
+            }
             Err(ClientError::Unauthenticated { .. }) => {
                 return TelemetryTestOutcome::Unauthenticated;
             }
@@ -1475,6 +1767,7 @@ pub fn test_connection_blocking(port: u16, raw_passphrase: &str) -> TelemetryTes
             Ok(actions) => TelemetryTestOutcome::Connected {
                 action_count: actions.len(),
             },
+            Err(ClientError::InvalidEndpoint { .. }) => TelemetryTestOutcome::InvalidHost,
             Err(ClientError::Unauthenticated { .. }) => TelemetryTestOutcome::Unauthenticated,
             Err(ClientError::Connect { .. }) => TelemetryTestOutcome::Unreachable,
             Err(e) => TelemetryTestOutcome::OtherError(e.to_string()),
@@ -1702,18 +1995,48 @@ mod tests {
         let port = mock.addr().port();
 
         // Falscher Passphrase -> Unauthenticated
-        let bad = tokio::task::spawn_blocking(move || test_connection_blocking(port, "wrong-pass"))
-            .await
-            .unwrap();
+        let bad = tokio::task::spawn_blocking(move || {
+            test_connection_blocking("127.0.0.1", port, "wrong-pass")
+        })
+        .await
+        .unwrap();
         assert_eq!(bad, TelemetryTestOutcome::Unauthenticated);
 
         // Korrekter Passphrase -> Connected
         let good = tokio::task::spawn_blocking(move || {
-            test_connection_blocking(port, "my-secret-passphrase")
+            test_connection_blocking("127.0.0.1", port, "my-secret-passphrase")
         })
         .await
         .unwrap();
         assert!(matches!(good, TelemetryTestOutcome::Connected { .. }));
+
+        // Localhost alias -> Connected
+        let good_lh = tokio::task::spawn_blocking(move || {
+            test_connection_blocking("localhost", port, "my-secret-passphrase")
+        })
+        .await
+        .unwrap();
+        assert!(matches!(good_lh, TelemetryTestOutcome::Connected { .. }));
+
+        // Ungültiger Host -> InvalidHost
+        let invalid = tokio::task::spawn_blocking(move || {
+            test_connection_blocking("192.168.1.50:2942", port, "my-secret-passphrase")
+        })
+        .await
+        .unwrap();
+        assert_eq!(invalid, TelemetryTestOutcome::InvalidHost);
+
+        // Nicht erreichbarer Port -> Unreachable
+        let unreachable_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let unreachable = tokio::task::spawn_blocking(move || {
+            test_connection_blocking("127.0.0.1", unreachable_port, "my-secret-passphrase")
+        })
+        .await
+        .unwrap();
+        assert_eq!(unreachable, TelemetryTestOutcome::Unreachable);
     }
 
     #[test]
@@ -1856,7 +2179,12 @@ mod tests {
             .await;
 
         let port = mock.addr().port();
-        let client = TelemetryClient::start(true, port, Some("burst-passphrase".to_string()));
+        let client = TelemetryClient::start(
+            true,
+            "127.0.0.1".to_string(),
+            port,
+            Some("burst-passphrase".to_string()),
+        );
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut observed_incap = false;
@@ -1992,6 +2320,7 @@ mod tests {
         let port = mock.addr().port();
         let client = TelemetryClient::start_with_recording(
             true,
+            "127.0.0.1".to_string(),
             port,
             Some("ledger-passphrase".to_string()),
             true,
@@ -2016,6 +2345,198 @@ mod tests {
         assert_eq!(
             collected[1].location.as_deref(),
             Some("Stanton • Crusader • Orison")
+        );
+    }
+
+    #[test]
+    fn validates_hosts_formats_addresses_and_detects_loopback() {
+        assert_eq!(validate_telemetry_host(""), Ok("127.0.0.1".to_string()));
+        assert_eq!(validate_telemetry_host("  "), Ok("127.0.0.1".to_string()));
+        assert_eq!(
+            validate_telemetry_host("192.168.1.50"),
+            Ok("192.168.1.50".to_string())
+        );
+        assert_eq!(
+            validate_telemetry_host("gaming-pc.local"),
+            Ok("gaming-pc.local".to_string())
+        );
+        assert_eq!(
+            validate_telemetry_host("[fe80::1]"),
+            Ok("fe80::1".to_string())
+        );
+        assert_eq!(validate_telemetry_host("::1"), Ok("::1".to_string()));
+
+        assert_eq!(
+            validate_remote_telemetry_host("   "),
+            Err(TelemetryHostError::Empty)
+        );
+        assert_eq!(
+            validate_telemetry_host("192.168.1.50:2942"),
+            Err(TelemetryHostError::ContainsPort)
+        );
+        assert_eq!(
+            validate_telemetry_host("http://192.168.1.50"),
+            Err(TelemetryHostError::InvalidSyntax)
+        );
+        assert_eq!(
+            validate_telemetry_host("bad host"),
+            Err(TelemetryHostError::InvalidSyntax)
+        );
+        assert_eq!(
+            validate_telemetry_host("-bad.local"),
+            Err(TelemetryHostError::InvalidSyntax)
+        );
+
+        assert!(is_loopback_host(""));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.0.1.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST"));
+        assert!(is_loopback_host("app.localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("192.168.1.50"));
+        assert!(!is_loopback_host("gaming-pc.local"));
+
+        assert_eq!(format_telemetry_addr("192.168.1.50", 2942), "192.168.1.50:2942");
+        assert_eq!(format_telemetry_addr("::1", 2942), "[::1]:2942");
+        assert_eq!(format_telemetry_addr("[fe80::1]", 3942), "[fe80::1]:3942");
+        assert_eq!(format_telemetry_addr("gaming-pc", 0), "gaming-pc:2942");
+    }
+
+    #[tokio::test]
+    async fn client_reconfigure_recovers_from_invalid_host_to_mock_server() {
+        let mock = MockServer::builder()
+            .frames(vec![rich_sample_frame(1)])
+            .passphrase("reconf-pass")
+            .start()
+            .await;
+
+        let port = mock.addr().port();
+        let client = TelemetryClient::start(
+            true,
+            "192.168.1.50:2942".to_string(),
+            port,
+            Some("reconf-pass".to_string()),
+        );
+        assert_eq!(client.connection_state(), TelemetryConnectionState::InvalidHost);
+
+        client.reconfigure(
+            true,
+            "127.0.0.1".to_string(),
+            port,
+            Some("reconf-pass".to_string()),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut connected = false;
+        while Instant::now() < deadline {
+            if client.connection_state() == TelemetryConnectionState::Connected
+                && client.latest().is_some()
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(client);
+        assert!(connected, "Client sollte nach Reconfigure auf gültigen Host verbinden");
+    }
+
+    #[test]
+    fn remote_session_baseline_persists_within_gap_and_resets_on_host_or_timeout() {
+        let tmp = std::env::temp_dir().join(format!(
+            "citizenlink_remote_session_economy_test_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+
+        let t0 = 1_700_000_000;
+        let b1 = resolve_or_store_remote_session_baseline_at(&tmp, "192.168.1.50", t0, 5_000_000);
+        assert_eq!(b1, 5_000_000);
+
+        // Innerhalb 15 Min auf gleichem Host (case-insensitive) -> Baseline bleibt erhalten
+        let b2 = resolve_or_store_remote_session_baseline_at(
+            &tmp,
+            "192.168.1.50",
+            t0 + 600,
+            5_250_000,
+        );
+        assert_eq!(b2, 5_000_000);
+
+        // Anderer Host -> neue Baseline
+        let b3 = resolve_or_store_remote_session_baseline_at(
+            &tmp,
+            "192.168.1.60",
+            t0 + 650,
+            9_000_000,
+        );
+        assert_eq!(b3, 9_000_000);
+
+        // Nach > 15 Min Inaktivität -> neue Baseline
+        let b4 = resolve_or_store_remote_session_baseline_at(
+            &tmp,
+            "192.168.1.60",
+            t0 + 650 + REMOTE_SESSION_BASELINE_GAP_SECS + 10,
+            9_500_000,
+        );
+        assert_eq!(b4, 9_500_000);
+
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn evaluates_contract_progress_without_misleading_sequential_half() {
+        assert_eq!(
+            evaluate_contract_progress(Some("Proceed to target location"), 1, 2),
+            ContractProgressDisplay::Sequential { completed: 1 }
+        );
+        assert_eq!(
+            evaluate_contract_progress(Some("Fly to area"), 0, 1),
+            ContractProgressDisplay::Sequential { completed: 0 }
+        );
+        assert_eq!(
+            evaluate_contract_progress(Some("Deliver 3/5 boxes to Area18"), 1, 2),
+            ContractProgressDisplay::Exact { done: 3, total: 5 }
+        );
+        assert_eq!(
+            evaluate_contract_progress(Some("Neutralize hostiles (4/10)"), 0, 1),
+            ContractProgressDisplay::Exact { done: 4, total: 10 }
+        );
+        assert_eq!(
+            evaluate_contract_progress(Some("Destroy turrets"), 1, 4),
+            ContractProgressDisplay::Exact { done: 1, total: 4 }
+        );
+        assert_eq!(
+            evaluate_contract_progress(Some("Complete"), 2, 2),
+            ContractProgressDisplay::Completed
+        );
+        assert_eq!(
+            evaluate_contract_progress(Some("Check date 01/02/2027"), 1, 2),
+            ContractProgressDisplay::Sequential { completed: 1 }
+        );
+        assert_eq!(
+            evaluate_contract_progress(None, 0, 0),
+            ContractProgressDisplay::None
+        );
+    }
+
+    #[test]
+    fn formats_contract_countdown_compactly() {
+        let now = 1_700_000_000_000_i64;
+        assert_eq!(format_contract_countdown(None, now), None);
+        assert_eq!(format_contract_countdown(Some(now - 5_000), now), None);
+        assert_eq!(
+            format_contract_countdown(Some(now + 45_000), now),
+            Some("45s".to_string())
+        );
+        assert_eq!(
+            format_contract_countdown(Some(now + 12 * 60_000), now),
+            Some("12m".to_string())
+        );
+        assert_eq!(
+            format_contract_countdown(Some(now + (2 * 3600 + 15 * 60) * 1000), now),
+            Some("2h 15m".to_string())
         );
     }
 }

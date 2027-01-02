@@ -7,8 +7,6 @@ pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
 pub const MOD_SHIFT: u32 = 0x0004;
 pub const MOD_WIN: u32 = 0x0008;
-#[cfg(windows)]
-const MOD_NOREPEAT: u32 = 0x4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalHotkeyAction {
@@ -188,28 +186,36 @@ pub fn check_duplicate_hotkeys(specs: &[&str]) -> Option<(usize, usize)> {
 }
 
 #[cfg(windows)]
-pub fn poll_captured_hotkey() -> CaptureResult {
+fn is_vk_currently_down(vk: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
 
-    let is_down = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
+#[cfg(windows)]
+fn current_modifier_mask() -> u32 {
+    let mut mods = 0u32;
+    if is_vk_currently_down(0x11) || is_vk_currently_down(0xA2) || is_vk_currently_down(0xA3) {
+        mods |= MOD_CONTROL;
+    }
+    if is_vk_currently_down(0x12) || is_vk_currently_down(0xA4) || is_vk_currently_down(0xA5) {
+        mods |= MOD_ALT;
+    }
+    if is_vk_currently_down(0x10) || is_vk_currently_down(0xA0) || is_vk_currently_down(0xA1) {
+        mods |= MOD_SHIFT;
+    }
+    if is_vk_currently_down(0x5B) || is_vk_currently_down(0x5C) {
+        mods |= MOD_WIN;
+    }
+    mods
+}
 
-    if is_down(0x1B) {
+#[cfg(windows)]
+pub fn poll_captured_hotkey() -> CaptureResult {
+    if is_vk_currently_down(0x1B) {
         return CaptureResult::Cancelled;
     }
 
-    let mut mods = 0u32;
-    if is_down(0x11) || is_down(0xA2) || is_down(0xA3) {
-        mods |= MOD_CONTROL;
-    }
-    if is_down(0x12) || is_down(0xA4) || is_down(0xA5) {
-        mods |= MOD_ALT;
-    }
-    if is_down(0x10) || is_down(0xA0) || is_down(0xA1) {
-        mods |= MOD_SHIFT;
-    }
-    if is_down(0x5B) || is_down(0x5C) {
-        mods |= MOD_WIN;
-    }
+    let mods = current_modifier_mask();
 
     let mut candidates: Vec<u32> = Vec::with_capacity(88);
     candidates.extend(0x41..=0x5A); // A-Z
@@ -225,7 +231,7 @@ pub fn poll_captured_hotkey() -> CaptureResult {
     ]);
 
     for vk in candidates {
-        if is_down(vk as i32) && (mods != 0 || is_standalone_allowed_vk(vk)) {
+        if is_vk_currently_down(vk) && (mods != 0 || is_standalone_allowed_vk(vk)) {
             return CaptureResult::Captured(format_hotkey(mods, vk));
         }
     }
@@ -240,60 +246,108 @@ pub fn poll_captured_hotkey() -> CaptureResult {
 
 const BINDING_COUNT: usize = 10;
 
-#[cfg(windows)]
-fn hotkey_bindings(config: &Config) -> [(i32, GlobalHotkeyAction, &str); BINDING_COUNT] {
+fn hotkey_bindings(config: &Config) -> [(GlobalHotkeyAction, &str); BINDING_COUNT] {
     [
         (
-            2001,
             GlobalHotkeyAction::OverlayToggleVisible,
             config.overlay.hotkey_toggle_visible.as_str(),
         ),
         (
-            2002,
             GlobalHotkeyAction::OverlayToggleInteractive,
             config.overlay.hotkey_toggle_interactive.as_str(),
         ),
         (
-            2003,
             GlobalHotkeyAction::OpenMainTab(0),
             config.hotkeys.open_dashboard.as_str(),
         ),
         (
-            2004,
             GlobalHotkeyAction::OpenMainTab(1),
             config.hotkeys.open_blueprints.as_str(),
         ),
         (
-            2005,
             GlobalHotkeyAction::OpenMainTab(2),
             config.hotkeys.open_ledger.as_str(),
         ),
         (
-            2006,
             GlobalHotkeyAction::OpenMainTab(3),
             config.hotkeys.open_groups.as_str(),
         ),
         (
-            2007,
             GlobalHotkeyAction::OpenSettings,
             config.hotkeys.open_settings.as_str(),
         ),
         (
-            2008,
             GlobalHotkeyAction::TogglePresencePause,
             config.hotkeys.toggle_presence_pause.as_str(),
         ),
         (
-            2009,
             GlobalHotkeyAction::OverlayQuickLookup,
             config.lookup.hotkey_quick_lookup.as_str(),
         ),
         (
-            2010,
             GlobalHotkeyAction::OpenMainTab(4),
             config.hotkeys.open_lookup.as_str(),
         ),
     ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PolledBinding {
+    action: GlobalHotkeyAction,
+    mods: u32,
+    vk: u32,
+    prev_vk_down: bool,
+}
+
+#[derive(Debug, Default)]
+struct HotkeyPoller {
+    bindings: Vec<PolledBinding>,
+}
+
+impl HotkeyPoller {
+    fn from_config<F>(cfg: &Config, mut is_vk_down: F) -> Self
+    where
+        F: FnMut(u32) -> bool,
+    {
+        let mut bindings = Vec::with_capacity(BINDING_COUNT);
+        for (action, spec) in hotkey_bindings(cfg) {
+            if let Ok(Some((mods, vk))) = validate_hotkey_spec(spec) {
+                let prev_vk_down = is_vk_down(vk);
+                bindings.push(PolledBinding {
+                    action,
+                    mods,
+                    vk,
+                    prev_vk_down,
+                });
+            }
+        }
+        Self { bindings }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+
+    fn poll_step<F>(
+        &mut self,
+        current_mods: u32,
+        mut is_vk_down: F,
+        suppressed: bool,
+    ) -> Vec<GlobalHotkeyAction>
+    where
+        F: FnMut(u32) -> bool,
+    {
+        let mut triggered = Vec::new();
+        for binding in &mut self.bindings {
+            let cur_down = is_vk_down(binding.vk);
+            let was_down = binding.prev_vk_down;
+            binding.prev_vk_down = cur_down;
+            if !suppressed && cur_down && !was_down && current_mods == binding.mods {
+                triggered.push(binding.action);
+            }
+        }
+        triggered
+    }
 }
 
 pub struct GlobalHotkeyManager {
@@ -362,61 +416,45 @@ fn run_win32_hotkey_loop<F>(
 ) where
     F: Fn(GlobalHotkeyAction) + Send + 'static,
 {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY};
+    let mut poller = HotkeyPoller::from_config(&initial, is_vk_currently_down);
 
-    let mut active_ids: Vec<(i32, GlobalHotkeyAction)> = Vec::with_capacity(BINDING_COUNT);
-
-    let register_all = |cfg: &Config, active: &mut Vec<(i32, GlobalHotkeyAction)>| {
-        for (id, action, spec) in hotkey_bindings(cfg) {
-            if let Ok(Some((mods, vk))) = validate_hotkey_spec(spec) {
-                let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), id, mods | MOD_NOREPEAT, vk) };
-                if ok != 0 {
-                    active.push((id, action));
-                }
-            }
-        }
-    };
-
-    let unregister_all = |active: &mut Vec<(i32, GlobalHotkeyAction)>| {
-        for id in 2001..=2008 {
-            unsafe {
-                let _ = UnregisterHotKey(std::ptr::null_mut(), id);
-            }
-        }
-        active.clear();
-    };
-
-    register_all(&initial, &mut active_ids);
-
-    let mut msg: MSG = unsafe { std::mem::zeroed() };
     while !stop.load(Ordering::SeqCst) {
         let next_cfg = reload_cfg.lock().ok().and_then(|mut g| g.take());
         if let Some(cfg) = next_cfg {
-            unregister_all(&mut active_ids);
-            register_all(&cfg, &mut active_ids);
+            poller = HotkeyPoller::from_config(&cfg, is_vk_currently_down);
         }
 
-        unsafe {
-            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_HOTKEY && !crate::config::is_hotkey_recording_active() {
-                    let id = msg.wParam as i32;
-                    if let Some((_, action)) = active_ids.iter().find(|(reg_id, _)| *reg_id == id) {
-                        on_action(*action);
-                    }
-                }
+        if !poller.is_empty() {
+            let suppressed = crate::config::is_hotkey_recording_active();
+            let mods = current_modifier_mask();
+            for action in poller.poll_step(mods, is_vk_currently_down, suppressed) {
+                on_action(action);
             }
+            thread::sleep(std::time::Duration::from_millis(15));
+        } else {
+            thread::sleep(std::time::Duration::from_millis(100));
         }
-
-        thread::sleep(std::time::Duration::from_millis(40));
     }
-
-    unregister_all(&mut active_ids);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_config() -> Config {
+        let mut cfg = Config::default();
+        cfg.overlay.hotkey_toggle_visible = "Alt+Shift+H".to_string();
+        cfg.overlay.hotkey_toggle_interactive = "Alt+Shift+O".to_string();
+        cfg.hotkeys.open_dashboard = "Alt+Shift+D".to_string();
+        cfg.hotkeys.open_blueprints = "Alt+Shift+B".to_string();
+        cfg.hotkeys.open_ledger = "Alt+Shift+L".to_string();
+        cfg.hotkeys.open_groups = "Alt+Shift+G".to_string();
+        cfg.hotkeys.open_settings = "Alt+Shift+S".to_string();
+        cfg.hotkeys.toggle_presence_pause = "Alt+Shift+P".to_string();
+        cfg.lookup.hotkey_quick_lookup = "Ctrl+Alt+L".to_string();
+        cfg.hotkeys.open_lookup = "Alt+Shift+K".to_string();
+        cfg
+    }
 
     #[test]
     fn parse_hotkey_supports_standard_and_extended_combos() {
@@ -484,6 +522,103 @@ mod tests {
         assert_eq!(
             check_duplicate_hotkeys(&["Alt+Shift+H", "Alt+Shift+O", "", "F9"]),
             None
+        );
+    }
+
+    #[test]
+    fn poller_triggers_on_rising_edge_without_repeat_and_retriggers_on_repressed_key() {
+        let mut cfg = Config::default();
+        cfg.overlay.hotkey_toggle_visible = "Alt+Shift+H".to_string();
+        cfg.overlay.hotkey_toggle_interactive.clear();
+        cfg.lookup.hotkey_quick_lookup.clear();
+
+        let vk_h = b'H' as u32;
+        let mods = MOD_ALT | MOD_SHIFT;
+        let mut poller = HotkeyPoller::from_config(&cfg, |_| false);
+
+        assert_eq!(
+            poller.poll_step(mods, |vk| vk == vk_h, false),
+            vec![GlobalHotkeyAction::OverlayToggleVisible]
+        );
+        // Held key must not auto-repeat
+        assert!(poller.poll_step(mods, |vk| vk == vk_h, false).is_empty());
+        // Release main key while modifiers stay held
+        assert!(poller.poll_step(mods, |_| false, false).is_empty());
+        // Press main key again while modifiers remain held -> re-trigger
+        assert_eq!(
+            poller.poll_step(mods, |vk| vk == vk_h, false),
+            vec![GlobalHotkeyAction::OverlayToggleVisible]
+        );
+    }
+
+    #[test]
+    fn poller_requires_exact_modifiers_and_does_not_fire_when_key_held_before_modifiers() {
+        let mut cfg = Config::default();
+        cfg.overlay.hotkey_toggle_visible = "Alt+Shift+H".to_string();
+        cfg.overlay.hotkey_toggle_interactive.clear();
+        cfg.lookup.hotkey_quick_lookup.clear();
+
+        let vk_h = b'H' as u32;
+        let mut poller = HotkeyPoller::from_config(&cfg, |_| false);
+
+        // Extra modifier (Ctrl+Alt+Shift+H) must not match Alt+Shift+H
+        assert!(poller
+            .poll_step(MOD_CONTROL | MOD_ALT | MOD_SHIFT, |vk| vk == vk_h, false)
+            .is_empty());
+        // Main key still held while releasing Ctrl -> not a rising edge, must not fire
+        assert!(poller
+            .poll_step(MOD_ALT | MOD_SHIFT, |vk| vk == vk_h, false)
+            .is_empty());
+
+        // Release and test pressing H before modifiers
+        assert!(poller.poll_step(0, |_| false, false).is_empty());
+        assert!(poller.poll_step(0, |vk| vk == vk_h, false).is_empty());
+        assert!(poller
+            .poll_step(MOD_ALT | MOD_SHIFT, |vk| vk == vk_h, false)
+            .is_empty());
+    }
+
+    #[test]
+    fn poller_seeds_initial_down_state_and_suppresses_while_recording() {
+        let mut cfg = Config::default();
+        cfg.overlay.hotkey_toggle_visible = "Alt+Shift+H".to_string();
+        cfg.overlay.hotkey_toggle_interactive.clear();
+        cfg.lookup.hotkey_quick_lookup.clear();
+
+        let vk_h = b'H' as u32;
+        let mods = MOD_ALT | MOD_SHIFT;
+
+        // Key already held at startup/reload -> must not fire immediately
+        let mut poller = HotkeyPoller::from_config(&cfg, |vk| vk == vk_h);
+        assert!(poller.poll_step(mods, |vk| vk == vk_h, false).is_empty());
+
+        // Release, then press while suppressed (recording active)
+        assert!(poller.poll_step(0, |_| false, false).is_empty());
+        assert!(poller.poll_step(mods, |vk| vk == vk_h, true).is_empty());
+        // Recording ends while key is still held -> must not spuriously fire
+        assert!(poller.poll_step(mods, |vk| vk == vk_h, false).is_empty());
+    }
+
+    #[test]
+    fn poller_loads_and_reloads_all_ten_bindings_including_lookup() {
+        let cfg = test_config();
+        let mut poller = HotkeyPoller::from_config(&cfg, |_| false);
+        assert_eq!(poller.bindings.len(), BINDING_COUNT);
+
+        // Reload simulates saving settings (regression check for old 2001..=2008 unregister bug)
+        poller = HotkeyPoller::from_config(&cfg, |_| false);
+        assert_eq!(poller.bindings.len(), BINDING_COUNT);
+
+        let vk_l = b'L' as u32;
+        let vk_k = b'K' as u32;
+        assert_eq!(
+            poller.poll_step(MOD_CONTROL | MOD_ALT, |vk| vk == vk_l, false),
+            vec![GlobalHotkeyAction::OverlayQuickLookup]
+        );
+        assert!(poller.poll_step(0, |_| false, false).is_empty());
+        assert_eq!(
+            poller.poll_step(MOD_ALT | MOD_SHIFT, |vk| vk == vk_k, false),
+            vec![GlobalHotkeyAction::OpenMainTab(4)]
         );
     }
 }
