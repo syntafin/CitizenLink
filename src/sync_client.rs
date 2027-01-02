@@ -1318,6 +1318,28 @@ async fn run_sync_loop(
                                     });
                                 });
                             }
+                            IpcCommand::LookupOrganization { sid, force_refresh } => {
+                                if let Ok(mut g) = shared_state.lock() {
+                                    g.lookup_org_loading = true;
+                                    g.lookup_org_error = None;
+                                }
+                                publish(&shared_state, &state_tx);
+                                let base = webapp_base.clone();
+                                let tok = token_str.clone();
+                                let tx = lookup_tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let res = lookup::fetch_org_lookup(&base, &tok, &sid, force_refresh);
+                                    let _ = tx.send(LookupTaskEvent::Organization(Box::new(res)));
+                                });
+                            }
+                            IpcCommand::ClearOrganizationLookup => {
+                                if let Ok(mut g) = shared_state.lock() {
+                                    g.lookup_org_loading = false;
+                                    g.lookup_org_error = None;
+                                    g.lookup_org_dossier = None;
+                                }
+                                publish(&shared_state, &state_tx);
+                            }
                             IpcCommand::SuggestCitizens { query } => {
                                 let trimmed = query.trim().to_string();
                                 suggest_request_id = suggest_request_id.wrapping_add(1);
@@ -1484,6 +1506,21 @@ async fn run_sync_loop(
                                 overlay_win32::play_alert_cue(full_cfg.lookup.kos_sound_alert, &ms);
                             }
                             spawn_history_refresh(webapp_base.clone(), token_str.clone(), lookup_tx.clone());
+                        }
+                        LookupTaskEvent::Organization(result) => {
+                            if let Ok(mut g) = shared_state.lock() {
+                                g.lookup_org_loading = false;
+                                match *result {
+                                    Ok(dossier) => {
+                                        g.lookup_org_error = None;
+                                        g.lookup_org_dossier = Some(dossier);
+                                    }
+                                    Err(err) => {
+                                        g.lookup_org_error = Some(err);
+                                    }
+                                }
+                            }
+                            publish(&shared_state, &state_tx);
                         }
                         LookupTaskEvent::History(Ok(hist)) => {
                             if let Ok(mut g) = shared_state.lock() {
@@ -1660,6 +1697,7 @@ enum LookupTaskEvent {
         result: Box<Result<lookup::LookupDossierDto, String>>,
         source: String,
     },
+    Organization(Box<Result<lookup::LookupOrgDossierDto, String>>),
     History(Result<lookup::LookupHistoryResponseDto, String>),
     Watchlist(Result<lookup::KosWatchlistPayload, String>),
     Suggestions {

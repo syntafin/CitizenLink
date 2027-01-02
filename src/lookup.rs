@@ -361,6 +361,72 @@ pub struct LookupDossierDto {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RsiOrgDetailDto {
+    pub ulid: String,
+    pub sid: String,
+    pub name: String,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
+    pub banner_url: Option<String>,
+    #[serde(default)]
+    pub member_count: Option<u32>,
+    #[serde(default)]
+    pub archetype: Option<String>,
+    #[serde(default)]
+    pub commitment: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub recruiting: Option<bool>,
+    #[serde(default)]
+    pub roleplay: bool,
+    #[serde(default)]
+    pub primary_focus: Option<String>,
+    #[serde(default)]
+    pub secondary_focus: Option<String>,
+    #[serde(default)]
+    pub headline: Option<String>,
+    #[serde(default)]
+    pub history: Option<String>,
+    #[serde(default)]
+    pub manifesto: Option<String>,
+    #[serde(default)]
+    pub charter: Option<String>,
+    #[serde(default)]
+    pub rsi_url: String,
+    #[serde(default)]
+    pub rsi_members_url: String,
+    #[serde(default)]
+    pub fetched_at: String,
+    #[serde(default)]
+    pub refresh_cooldown_seconds: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OrgKnownCitizenDto {
+    pub handle: String,
+    #[serde(default)]
+    pub moniker: String,
+    pub uee_record_id: u64,
+    #[serde(default)]
+    pub rank: Option<String>,
+    #[serde(default)]
+    pub is_main: bool,
+    #[serde(default)]
+    pub is_kos: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LookupOrgDossierDto {
+    pub organization: RsiOrgDetailDto,
+    #[serde(default)]
+    pub kos_matches: Vec<LookupKosMatchDto>,
+    #[serde(default)]
+    pub known_citizens: Vec<OrgKnownCitizenDto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LookupHistoryEntryDto {
     pub citizen_ulid: String,
     pub uee_record_id: u64,
@@ -594,6 +660,37 @@ pub fn fetch_lookup(
     }
 }
 
+pub fn fetch_org_lookup(
+    base: &str,
+    token: &str,
+    sid: &str,
+    force_refresh: bool,
+) -> Result<LookupOrgDossierDto, String> {
+    let refresh = if force_refresh { "1" } else { "0" };
+    let sid_enc = urlencode_component(sid.trim());
+    let url = format!("{base}/api/v1/client/lookup/orgs/{sid_enc}?refresh={refresh}");
+
+    match ureq::get(&url)
+        .set("Authorization", &auth_header(token))
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(15))
+        .call()
+    {
+        Ok(resp) => resp
+            .into_json()
+            .map_err(|e| format!("Org-Antwort ungültig: {e}")),
+        Err(ureq::Error::Status(_, resp)) => {
+            let msg = resp
+                .into_json::<Value>()
+                .ok()
+                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+                .unwrap_or_else(|| "Organisation konnte nicht abgerufen werden.".to_string());
+            Err(msg)
+        }
+        Err(e) => Err(format!("Verbindungsfehler: {e}")),
+    }
+}
+
 pub fn fetch_history(base: &str, token: &str) -> Result<LookupHistoryResponseDto, String> {
     let url = format!("{base}/api/v1/client/lookup/history?limit=100");
     ureq::get(&url)
@@ -810,5 +907,55 @@ mod tests {
         assert_eq!(parsed.items[1].handle, "Exorcisers");
         assert_eq!(parsed.items[1].uee_record_id, None);
         assert!(!parsed.items[1].is_kos);
+    }
+
+    #[test]
+    fn deserializes_lookup_org_dossier_with_optional_fields() {
+        let json = r#"{
+            "organization": {
+                "ulid": "01ORG000000000000000000001",
+                "sid": "VDN",
+                "name": "Venden",
+                "member_count": 4380,
+                "archetype": "Organization",
+                "commitment": "Casual",
+                "language": "Russian",
+                "recruiting": true,
+                "roleplay": true,
+                "primary_focus": "Freelancing",
+                "secondary_focus": "Social",
+                "headline": "City community",
+                "history": "Long history text",
+                "manifesto": null,
+                "charter": null,
+                "rsi_url": "https://robertsspaceindustries.com/orgs/VDN",
+                "rsi_members_url": "https://robertsspaceindustries.com/orgs/VDN/members",
+                "fetched_at": "2027-01-02T20:00:00Z",
+                "refresh_cooldown_seconds": 120
+            },
+            "kos_matches": [],
+            "known_citizens": [
+                {
+                    "handle": "Meguy97",
+                    "moniker": "Meguy",
+                    "uee_record_id": 1930588,
+                    "rank": "Recruit",
+                    "is_main": true,
+                    "is_kos": false
+                }
+            ]
+        }"#;
+
+        let parsed: LookupOrgDossierDto = serde_json::from_str(json).expect("valid org JSON");
+        assert_eq!(parsed.organization.sid, "VDN");
+        assert_eq!(parsed.organization.member_count, Some(4380));
+        assert_eq!(parsed.organization.primary_focus.as_deref(), Some("Freelancing"));
+        assert_eq!(parsed.organization.secondary_focus.as_deref(), Some("Social"));
+        assert_eq!(parsed.organization.recruiting, Some(true));
+        assert!(parsed.organization.roleplay);
+        assert_eq!(parsed.organization.manifesto, None);
+        assert_eq!(parsed.known_citizens.len(), 1);
+        assert_eq!(parsed.known_citizens[0].handle, "Meguy97");
+        assert!(parsed.known_citizens[0].is_main);
     }
 }

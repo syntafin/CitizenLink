@@ -403,7 +403,11 @@ fn draw_fallback_ship_chevron(canvas: &mut [[f32; 4]], hull_ratio: Option<f32>) 
 /// monochrome pilot silhouette, and clear medical emergency state when injured/downed.
 pub fn render_person_medallion_rgba(spec: &PersonVisualSpec) -> RgbaImage {
     let mut canvas = vec![[0.0f32; 4]; (MEDALLION_SIZE * MEDALLION_SIZE) as usize];
-    let hp_r = spec.hp_ratio.unwrap_or(if spec.injury_level >= 2 { 0.0 } else { 1.0 }).clamp(0.0, 1.0);
+    let has_known_hp = spec.hp_ratio.is_some() || spec.injury_level > 0;
+    let hp_r = spec
+        .hp_ratio
+        .unwrap_or(if spec.injury_level >= 2 { 0.0 } else { 1.0 })
+        .clamp(0.0, 1.0);
     let ring_col = hp_color(hp_r, spec.injury_level);
     let show_o2 = spec.is_eva || spec.o2_ratio.is_some_and(|o| o < 0.65);
 
@@ -437,26 +441,31 @@ pub fn render_person_medallion_rgba(spec: &PersonVisualSpec) -> RgbaImage {
 
             // Outer HP track
             let track_cov = 1.0 - smoothstep(RING_HALF_W - 0.8, RING_HALF_W + 0.8, dist);
-            blend_premul(&mut canvas[idx], TRACK_RGB, track_cov * 0.88);
-
             let ang = angle_deg_cw_from_top(dx, dy);
-            let fill_deg = if spec.injury_level >= 2 {
-                360.0 // Full pulsing crimson emergency ring when downed/dead
-            } else {
-                hp_r * 360.0
-            };
 
-            if fill_deg > 1.0 && ang <= fill_deg {
-                if dist < RING_HALF_W + 8.0 {
-                    let g = ((RING_HALF_W + 8.0 - dist) / (RING_HALF_W + 8.0)).clamp(0.0, 1.0);
-                    let glow_alpha = g * g * if spec.injury_level >= 2 {
-                        if spec.pulse_high { 0.48 } else { 0.24 }
-                    } else {
-                        0.26
-                    };
-                    blend_premul(&mut canvas[idx], ring_col, glow_alpha);
+            if !has_known_hp {
+                blend_premul(&mut canvas[idx], NEUTRAL_RING_RGB, track_cov * 0.72);
+            } else {
+                blend_premul(&mut canvas[idx], TRACK_RGB, track_cov * 0.88);
+
+                let fill_deg = if spec.injury_level >= 2 {
+                    360.0 // Full pulsing crimson emergency ring when downed/dead
+                } else {
+                    hp_r * 360.0
+                };
+
+                if fill_deg > 1.0 && ang <= fill_deg {
+                    if dist < RING_HALF_W + 8.0 {
+                        let g = ((RING_HALF_W + 8.0 - dist) / (RING_HALF_W + 8.0)).clamp(0.0, 1.0);
+                        let glow_alpha = g * g * if spec.injury_level >= 2 {
+                            if spec.pulse_high { 0.48 } else { 0.24 }
+                        } else {
+                            0.26
+                        };
+                        blend_premul(&mut canvas[idx], ring_col, glow_alpha);
+                    }
+                    blend_premul(&mut canvas[idx], ring_col, track_cov * 0.96);
                 }
-                blend_premul(&mut canvas[idx], ring_col, track_cov * 0.96);
             }
 
             // Inner O2 arc for EVA or low oxygen
@@ -666,5 +675,48 @@ mod tests {
             // Center pixel must contain visible silhouette or medical badge
             assert!(img.get_pixel(88, 88)[3] > 200);
         }
+    }
+
+    #[test]
+    fn person_medallion_hp_ring_colors_and_unknown_hp_fallback() {
+        let top_pixel = |hp: Option<f32>, injury_level: u8| {
+            let img = render_person_medallion_rgba(&PersonVisualSpec {
+                hp_ratio: hp,
+                o2_ratio: None,
+                is_eva: false,
+                injury_level,
+                is_dead: false,
+                pulse_high: false,
+            });
+            *img.get_pixel(88, 15)
+        };
+
+        let green = top_pixel(Some(1.0), 0);
+        assert!(
+            green[1] > green[0] && green[1] > green[2],
+            "100% HP ring should be green, got {:?}",
+            green
+        );
+
+        let amber = top_pixel(Some(0.45), 0);
+        assert!(
+            amber[0] > amber[1] && amber[1] > amber[2],
+            "45% HP ring should be amber, got {:?}",
+            amber
+        );
+
+        let red = top_pixel(Some(0.20), 0);
+        assert!(
+            red[0] > 180 && red[1] < 130 && red[2] < 130,
+            "20% HP ring should be red, got {:?}",
+            red
+        );
+
+        let neutral = top_pixel(None, 0);
+        assert!(
+            neutral[2] > neutral[1] && neutral[1] > neutral[0] && neutral[2] < 140,
+            "unknown HP ring should be neutral grey-blue, got {:?}",
+            neutral
+        );
     }
 }

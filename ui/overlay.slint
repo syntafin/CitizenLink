@@ -433,7 +433,7 @@ component OverlayMembersSection inherits VerticalLayout {
                         }
 
                         // FPS / EVA Vitals bars
-                        if m.has-vitals && !m.has-hull : VerticalLayout {
+                        if m.has-vitals && (!m.has-hull || m.injury-level >= 2) : VerticalLayout {
                             spacing: 5px;
                             if m.hp-text != "" : HorizontalLayout {
                                 spacing: 6px;

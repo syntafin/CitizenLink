@@ -2770,6 +2770,40 @@ pub fn run_main_window(initial_tab: i32) {
     let suggest_pending = Rc::new(std::cell::Cell::new(false));
     {
         let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_open_org(move |sid, force_refresh| {
+            let clean = sid.trim().to_ascii_uppercase();
+            if clean.is_empty() {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_suggestions_open(false);
+                w.set_lookup_show_history(false);
+                w.set_lookup_show_watchlist(false);
+                w.set_lookup_show_org_profile(true);
+                if !force_refresh && w.get_lookup_org_sid().as_str() != clean.as_str() {
+                    w.set_lookup_org_has_data(false);
+                    w.set_lookup_org_sid(clean.as_str().into());
+                }
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::LookupOrganization {
+                sid: clean,
+                force_refresh,
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_close_org(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_show_org_profile(false);
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::ClearOrganizationLookup);
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
         let st_timer = Rc::clone(&suggest_timer);
         let pending = Rc::clone(&suggest_pending);
         let weak = win.as_weak();
@@ -2780,6 +2814,7 @@ pub fn run_main_window(initial_tab: i32) {
                 w.set_lookup_suggestions_open(false);
                 w.set_lookup_show_history(false);
                 w.set_lookup_show_watchlist(false);
+                w.set_lookup_show_org_profile(false);
                 w.set_lookup_suggest_loading(false);
                 w.set_lookup_suggest_degraded(false);
                 w.set_lookup_suggest_error("".into());
@@ -2793,6 +2828,40 @@ pub fn run_main_window(initial_tab: i32) {
                     source: "desktop".to_string(),
                 });
             }
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_open_org(move |sid, force_refresh| {
+            let clean = sid.trim().to_ascii_uppercase();
+            if clean.is_empty() {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_suggestions_open(false);
+                w.set_lookup_show_history(false);
+                w.set_lookup_show_watchlist(false);
+                w.set_lookup_show_org_profile(true);
+                if !force_refresh && w.get_lookup_org_sid().as_str() != clean.as_str() {
+                    w.set_lookup_org_has_data(false);
+                    w.set_lookup_org_sid(clean.as_str().into());
+                }
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::LookupOrganization {
+                sid: clean,
+                force_refresh,
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_close_org(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_show_org_profile(false);
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::ClearOrganizationLookup);
         });
     }
     {
@@ -2835,6 +2904,40 @@ pub fn run_main_window(initial_tab: i32) {
     }
     {
         let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_open_org(move |sid, force_refresh| {
+            let clean = sid.trim().to_ascii_uppercase();
+            if clean.is_empty() {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_suggestions_open(false);
+                w.set_lookup_show_history(false);
+                w.set_lookup_show_watchlist(false);
+                w.set_lookup_show_org_profile(true);
+                if !force_refresh && w.get_lookup_org_sid().as_str() != clean.as_str() {
+                    w.set_lookup_org_has_data(false);
+                    w.set_lookup_org_sid(clean.as_str().into());
+                }
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::LookupOrganization {
+                sid: clean,
+                force_refresh,
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_close_org(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_show_org_profile(false);
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::ClearOrganizationLookup);
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
         let st_timer = Rc::clone(&suggest_timer);
         let pending = Rc::clone(&suggest_pending);
         let weak = win.as_weak();
@@ -2850,6 +2953,7 @@ pub fn run_main_window(initial_tab: i32) {
                 w.set_lookup_suggestions_open(false);
                 w.set_lookup_show_history(false);
                 w.set_lookup_show_watchlist(false);
+                w.set_lookup_show_org_profile(false);
                 w.set_lookup_suggest_loading(false);
                 w.set_lookup_suggest_degraded(false);
                 w.set_lookup_suggest_error("".into());
@@ -2861,6 +2965,40 @@ pub fn run_main_window(initial_tab: i32) {
                 force_refresh: false,
                 source: "desktop".to_string(),
             });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_open_org(move |sid, force_refresh| {
+            let clean = sid.trim().to_ascii_uppercase();
+            if clean.is_empty() {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_suggestions_open(false);
+                w.set_lookup_show_history(false);
+                w.set_lookup_show_watchlist(false);
+                w.set_lookup_show_org_profile(true);
+                if !force_refresh && w.get_lookup_org_sid().as_str() != clean.as_str() {
+                    w.set_lookup_org_has_data(false);
+                    w.set_lookup_org_sid(clean.as_str().into());
+                }
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::LookupOrganization {
+                sid: clean,
+                force_refresh,
+            });
+        });
+    }
+    {
+        let ipc_c = ipc_client.clone();
+        let weak = win.as_weak();
+        win.on_lookup_close_org(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_lookup_show_org_profile(false);
+            }
+            ipc_c.send(crate::sync_protocol::IpcCommand::ClearOrganizationLookup);
         });
     }
     {
@@ -3344,8 +3482,8 @@ fn apply_lookup_state_to_main_window(
     suggest_pending: bool,
 ) {
     use crate::settings_ui::{
-        LookupHistoryRow, LookupNoteRow, LookupOrgRow, LookupShareOrgOption, LookupSuggestionRow,
-        LookupWatchlistRow,
+        LookupHistoryRow, LookupNoteRow, LookupOrgKnownMemberRow, LookupOrgRow,
+        LookupShareOrgOption, LookupSuggestionRow, LookupWatchlistRow,
     };
 
     win.set_lookup_loading(st.lookup_loading);
@@ -3451,7 +3589,7 @@ fn apply_lookup_state_to_main_window(
         .kos_watchlist
         .iter()
         .map(|w| {
-            let (label, lookup_handle, uee_id, external_url) = if w.target_type == "rsi_org" {
+            let (label, lookup_handle, org_sid, uee_id, external_url) = if w.target_type == "rsi_org" {
                 let name = w
                     .target_rsi_org_name
                     .as_deref()
@@ -3471,7 +3609,13 @@ fn apply_lookup_state_to_main_window(
                 let url = sid
                     .map(|s| format!("https://robertsspaceindustries.com/orgs/{s}"))
                     .unwrap_or_default();
-                (lbl, String::new(), String::new(), url)
+                (
+                    lbl,
+                    String::new(),
+                    sid.map(|s| s.to_ascii_uppercase()).unwrap_or_default(),
+                    String::new(),
+                    url,
+                )
             } else {
                 let handle = w
                     .handles
@@ -3487,7 +3631,7 @@ fn apply_lookup_state_to_main_window(
                     .uee_record_id
                     .map(|id| format!("#{id}"))
                     .unwrap_or_default();
-                (lbl, handle, id_str, String::new())
+                (lbl, handle, String::new(), id_str, String::new())
             };
             LookupWatchlistRow {
                 label: label.into(),
@@ -3496,12 +3640,136 @@ fn apply_lookup_state_to_main_window(
                 reason: w.reason.as_str().into(),
                 target_type: w.target_type.as_str().into(),
                 lookup_handle: lookup_handle.into(),
+                org_sid: org_sid.into(),
                 uee_id: uee_id.into(),
                 external_url: external_url.into(),
             }
         })
         .collect();
     win.set_lookup_watchlist_rows(ModelRc::new(VecModel::from(wl_rows)));
+
+    // Organization profile state (independent from citizen dossier so Back is instant)
+    win.set_lookup_org_loading(st.lookup_org_loading);
+    win.set_lookup_org_error(st.lookup_org_error.clone().unwrap_or_default().into());
+    if let Some(ref od) = st.lookup_org_dossier {
+        let prev_sid = win.get_lookup_org_sid().to_string();
+        let org = &od.organization;
+        win.set_lookup_org_has_data(true);
+        win.set_lookup_org_sid(org.sid.as_str().into());
+        win.set_lookup_org_name(org.name.as_str().into());
+        win.set_lookup_org_members_text(
+            org.member_count
+                .map(|c| format!("{} Mitglieder", format_thousands(c as i64)))
+                .unwrap_or_default()
+                .into(),
+        );
+        win.set_lookup_org_primary_focus(
+            org.primary_focus
+                .as_deref()
+                .map(translate_rsi_focus_de)
+                .unwrap_or_default()
+                .into(),
+        );
+        win.set_lookup_org_secondary_focus(
+            org.secondary_focus
+                .as_deref()
+                .map(translate_rsi_focus_de)
+                .unwrap_or_default()
+                .into(),
+        );
+        win.set_lookup_org_archetype(
+            org.archetype
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Keine Angabe")
+                .into(),
+        );
+        win.set_lookup_org_commitment(
+            org.commitment
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Keine Angabe")
+                .into(),
+        );
+        win.set_lookup_org_language(
+            org.language
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Keine Angabe")
+                .into(),
+        );
+        win.set_lookup_org_recruiting(
+            match org.recruiting {
+                Some(true) => "Offen",
+                Some(false) => "Geschlossen",
+                None => "Keine Angabe",
+            }
+            .into(),
+        );
+        win.set_lookup_org_roleplay(if org.roleplay { "Ja" } else { "Nein" }.into());
+        win.set_lookup_org_headline(org.headline.clone().unwrap_or_default().into());
+        win.set_lookup_org_history(org.history.clone().unwrap_or_default().into());
+        win.set_lookup_org_manifesto(org.manifesto.clone().unwrap_or_default().into());
+        win.set_lookup_org_charter(org.charter.clone().unwrap_or_default().into());
+        win.set_lookup_org_rsi_url(org.rsi_url.as_str().into());
+        win.set_lookup_org_rsi_members_url(org.rsi_members_url.as_str().into());
+
+        if prev_sid != org.sid {
+            let default_tab = if org.history.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                0
+            } else if org.manifesto.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                1
+            } else if org.charter.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                2
+            } else {
+                0
+            };
+            win.set_lookup_org_doc_tab(default_tab);
+        }
+
+        if let Some(km) = od.kos_matches.first() {
+            win.set_lookup_org_is_kos(true);
+            win.set_lookup_org_kos_summary(
+                format!(
+                    "[{}] {} ({}): {}",
+                    km.organization_tag, km.organization_name, km.severity_label, km.reason
+                )
+                .into(),
+            );
+        } else {
+            win.set_lookup_org_is_kos(false);
+            win.set_lookup_org_kos_summary("".into());
+        }
+
+        let members: Vec<LookupOrgKnownMemberRow> = od
+            .known_citizens
+            .iter()
+            .map(|m| {
+                let mut meta_parts = vec![m.handle.clone(), format!("#{}", m.uee_record_id)];
+                if let Some(ref r) = m.rank {
+                    if !r.trim().is_empty() {
+                        meta_parts.push(r.clone());
+                    }
+                }
+                if m.is_main {
+                    meta_parts.push("Hauptorg".to_string());
+                }
+                LookupOrgKnownMemberRow {
+                    handle: m.handle.as_str().into(),
+                    moniker: if m.moniker.trim().is_empty() {
+                        m.handle.as_str().into()
+                    } else {
+                        m.moniker.as_str().into()
+                    },
+                    meta: meta_parts.join(" · ").into(),
+                    is_kos: m.is_kos,
+                }
+            })
+            .collect();
+        win.set_lookup_org_known_members(ModelRc::new(VecModel::from(members)));
+    } else if !st.lookup_org_loading {
+        win.set_lookup_org_has_data(false);
+    }
 
     let Some(ref d) = st.lookup_dossier else {
         win.set_lookup_has_dossier(false);
@@ -3620,9 +3888,17 @@ fn apply_lookup_state_to_main_window(
         .organizations
         .iter()
         .map(|o| {
+            let sid_clean = o
+                .sid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_default();
+            let clickable = !o.is_redacted && !sid_clean.is_empty();
             let mut parts = Vec::new();
-            if let Some(ref sid) = o.sid {
-                parts.push(format!("[{sid}]"));
+            if !sid_clean.is_empty() {
+                parts.push(format!("[{sid_clean}]"));
             }
             if let Some(ref r) = o.rank {
                 parts.push(r.clone());
@@ -3631,9 +3907,11 @@ fn apply_lookup_state_to_main_window(
                 parts.push("Hauptorg".to_string());
             }
             LookupOrgRow {
+                sid: sid_clean.into(),
                 name: o.name.as_str().into(),
                 meta: parts.join(" · ").into(),
                 is_kos: o.is_kos,
+                clickable,
             }
         })
         .collect();
@@ -3677,4 +3955,24 @@ fn apply_lookup_state_to_main_window(
         })
         .collect();
     win.set_lookup_share_orgs(ModelRc::new(VecModel::from(share_opts)));
+}
+
+fn translate_rsi_focus_de(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "bounty hunting" => "Kopfgeldjagd (Bounty Hunting)".to_string(),
+        "engineering" => "Technik & Wartung (Engineering)".to_string(),
+        "exploration" => "Erkundung (Exploration)".to_string(),
+        "freelancing" => "Freelancing".to_string(),
+        "infiltration" => "Infiltration".to_string(),
+        "piracy" => "Piraterie (Piracy)".to_string(),
+        "resources" => "Ressourcen & Abbau (Resources)".to_string(),
+        "scouting" => "Aufklärung (Scouting)".to_string(),
+        "security" => "Sicherheit (Security)".to_string(),
+        "smuggling" => "Schmuggel (Smuggling)".to_string(),
+        "social" => "Gemeinschaft (Social)".to_string(),
+        "trading" => "Handel (Trading)".to_string(),
+        "transport" => "Transport".to_string(),
+        _ => trimmed.to_string(),
+    }
 }

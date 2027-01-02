@@ -147,7 +147,14 @@ fn build_overlay_members(
         let is_online = m.status != EffectiveStatus::Offline;
         let is_shard_mismatch = mismatched_set.contains(m.user_ulid.as_str());
         let tel = m.telemetry.as_ref();
-        let ship_tel = tel.and_then(|t| t.ship.as_ref());
+        let loco = tel.and_then(|t| t.locomotion.as_deref());
+        let is_eva = loco == Some("eva");
+        let is_on_foot = matches!(loco, Some("on_foot") | Some("eva"));
+        let ship_tel = if is_on_foot {
+            None
+        } else {
+            tel.and_then(|t| t.ship.as_ref())
+        };
         let vitals_tel = tel.and_then(|t| t.vitals.as_ref());
 
         let is_downed = vitals_tel.is_some_and(|v| v.state == "incapacitated");
@@ -224,11 +231,13 @@ fn build_overlay_members(
             } else {
                 bs.name.clone()
             }
-        } else {
+        } else if !is_on_foot {
             tel.and_then(|t| t.crew_role.as_deref())
                 .map(format_crew_role_label)
                 .unwrap_or("")
                 .to_string()
+        } else {
+            String::new()
         };
 
         let (alert_badge, alert_level) = if ship_tel.is_some_and(|s| s.missile_warning) {
@@ -372,15 +381,33 @@ fn build_overlay_members(
             parts.join(" · ")
         };
 
-        let has_vitals = hp_opt.is_some() || o2_opt.is_some() || low_vitals;
         let (hp_ratio, hp_text) = match hp_opt {
             Some(r) => (r.clamp(0.0, 1.0), format_ratio_pct(r)),
             None => (0.0, String::new()),
         };
-        let o2_text = match o2_opt {
-            Some(r) => format!("O2 {}", format_ratio_pct(r)),
-            None => String::new(),
+        let o2_text = {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(r) = o2_opt {
+                parts.push(format!("O2 {}", format_ratio_pct(r)));
+            }
+            if vitals_tel.is_some_and(|v| v.breathable_air == Some(false)) && !is_eva {
+                parts.push("Keine Atemluft".to_string());
+            }
+            if vitals_tel
+                .and_then(|v| v.radiation_rate)
+                .is_some_and(|r| r >= 1.0)
+            {
+                parts.push("Strahlung".to_string());
+            }
+            if let Some(thirst) = vitals_tel.and_then(|v| v.thirst_ratio) {
+                parts.push(format!("Wasser {}", format_ratio_pct(thirst)));
+            }
+            if let Some(hunger) = vitals_tel.and_then(|v| v.hunger_ratio) {
+                parts.push(format!("Nahrung {}", format_ratio_pct(hunger)));
+            }
+            parts.join(" · ")
         };
+        let has_vitals = hp_opt.is_some() || !o2_text.is_empty() || low_vitals;
 
         let metrics_line = if let Some(p) = tel.and_then(|t| t.perf.as_ref()) {
             let mut parts = Vec::new();
@@ -399,14 +426,45 @@ fn build_overlay_members(
         };
 
         // Medallion generation (VerseMFD-style for ships, vehicles, and on-foot/EVA/downed FPS)
-        let is_eva = tel.and_then(|t| t.locomotion.as_deref()) == Some("eva");
-        let is_on_foot = matches!(
-            tel.and_then(|t| t.locomotion.as_deref()),
-            Some("on_foot") | Some("eva")
-        );
-
         let (has_medallion, medallion_image, medallion_caption, medallion_caption_level) =
-            if let Some(s) = ship_tel.filter(|_| is_online) {
+            if is_online && (is_downed || is_dead || is_on_foot) {
+                let spec = PersonVisualSpec {
+                    hp_ratio: hp_opt,
+                    o2_ratio: o2_opt,
+                    is_eva,
+                    injury_level: injury_level as u8,
+                    is_dead,
+                    pulse_high,
+                };
+                let key = spec.cache_key();
+                let img = match render_cache.persons.get(&m.user_ulid) {
+                    Some((k, existing)) if k == &key => existing.clone(),
+                    _ => {
+                        let rendered = render_person_medallion(&spec);
+                        render_cache
+                            .persons
+                            .insert(m.user_ulid.clone(), (key, rendered.clone()));
+                        rendered
+                    }
+                };
+                let (caption, cap_lvl) = if is_dead {
+                    ("TOT".to_string(), 4)
+                } else if is_downed {
+                    ("DOWNED".to_string(), 4)
+                } else if let Some(hp) = hp_opt {
+                    let lvl = if hp <= 0.25 {
+                        4
+                    } else if hp <= 0.60 {
+                        3
+                    } else {
+                        1
+                    };
+                    (format!("HP {}", format_ratio_pct(hp)), lvl)
+                } else {
+                    (if is_eva { "EVA" } else { "FPS" }.to_string(), 2)
+                };
+                (true, img, caption, cap_lvl)
+            } else if let Some(s) = ship_tel.filter(|_| is_online) {
                 let (slug, ship_img) = fleetyards
                     .map(|fy| {
                         fy.get_or_request_ship_image(
@@ -470,43 +528,6 @@ fn build_overlay_members(
                     (format!("HÜLLE {}", format_ratio_pct(h)), lvl)
                 } else {
                     (String::new(), 0)
-                };
-                (true, img, caption, cap_lvl)
-            } else if is_online && (is_on_foot || is_downed || is_dead) {
-                let spec = PersonVisualSpec {
-                    hp_ratio: hp_opt,
-                    o2_ratio: o2_opt,
-                    is_eva,
-                    injury_level: injury_level as u8,
-                    is_dead,
-                    pulse_high,
-                };
-                let key = spec.cache_key();
-                let img = match render_cache.persons.get(&m.user_ulid) {
-                    Some((k, existing)) if k == &key => existing.clone(),
-                    _ => {
-                        let rendered = render_person_medallion(&spec);
-                        render_cache
-                            .persons
-                            .insert(m.user_ulid.clone(), (key, rendered.clone()));
-                        rendered
-                    }
-                };
-                let (caption, cap_lvl) = if is_dead {
-                    ("TOT".to_string(), 4)
-                } else if is_downed {
-                    ("DOWNED".to_string(), 4)
-                } else if let Some(hp) = hp_opt {
-                    let lvl = if hp <= 0.25 {
-                        4
-                    } else if hp <= 0.60 {
-                        3
-                    } else {
-                        1
-                    };
-                    (format!("HP {}", format_ratio_pct(hp)), lvl)
-                } else {
-                    (if is_eva { "EVA" } else { "FPS" }.to_string(), 2)
                 };
                 (true, img, caption, cap_lvl)
             } else {
@@ -1933,5 +1954,96 @@ mod tests {
         assert_eq!(pings[2].text.as_str(), "Feindkontakt");
         assert_eq!(pings[2].age_text.as_str(), "vor 1 m");
         assert_eq!(pings[2].level, 4);
+    }
+
+    #[test]
+    fn on_foot_ignores_stale_ship_payload_and_renders_person_medallion() {
+        let state = SyncUiState {
+            live_members: vec![LiveMemberState {
+                user_ulid: "u_foot_stale".into(),
+                name: "syntafin".into(),
+                status: EffectiveStatus::InGame,
+                syncing: true,
+                telemetry: Some(TelemetryPayload {
+                    locomotion: Some("on_foot".into()),
+                    crew_role: Some("pilot".into()),
+                    star_system: Some("Nyx".into()),
+                    location_leaf: Some("Nyx I".into()),
+                    ship: Some(ShipTelemetryPayload {
+                        name: Some("RSI Zeus Mk II ES".into()),
+                        vehicle_kind: Some("spaceship".into()),
+                        hull: Some(0.95),
+                        ..Default::default()
+                    }),
+                    vitals: Some(VitalsTelemetryPayload {
+                        state: "alive".into(),
+                        hp_ratio: Some(1.0),
+                        thirst_ratio: Some(0.76),
+                        hunger_ratio: Some(0.84),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut cache = MedallionRenderCache::default();
+        let res = build_overlay_members(&state, None, &mut cache, false);
+        assert_eq!(res.cards.len(), 1);
+        let card = &res.cards[0];
+        assert_eq!(card.status_label.as_str(), "Zu Fuß");
+        assert_eq!(card.role_text.as_str(), "");
+        assert_eq!(card.ship_name.as_str(), "");
+        assert_eq!(card.vehicle_line.as_str(), "");
+        assert!(!card.has_hull);
+        assert!(card.has_medallion);
+        assert_eq!(card.medallion_caption.as_str(), "HP 100%");
+        assert!(card.has_vitals);
+        assert_eq!(card.o2_text.as_str(), "Wasser 76% · Nahrung 84%");
+        assert!(cache.persons.contains_key("u_foot_stale"));
+        assert!(!cache.ships.contains_key("u_foot_stale"));
+    }
+
+    #[test]
+    fn downed_while_seated_prioritizes_person_emergency_medallion() {
+        let state = SyncUiState {
+            live_members: vec![LiveMemberState {
+                user_ulid: "u_down_seated".into(),
+                name: "PilotDown".into(),
+                status: EffectiveStatus::InGame,
+                syncing: true,
+                telemetry: Some(TelemetryPayload {
+                    locomotion: Some("seated".into()),
+                    ship: Some(ShipTelemetryPayload {
+                        name: Some("Drake Dragonfly".into()),
+                        vehicle_kind: Some("gravlev".into()),
+                        hull: Some(0.5),
+                        ..Default::default()
+                    }),
+                    vitals: Some(VitalsTelemetryPayload {
+                        state: "incapacitated".into(),
+                        hp_ratio: Some(0.0),
+                        o2_ratio: Some(0.5),
+                        low_health: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut cache = MedallionRenderCache::default();
+        let res = build_overlay_members(&state, None, &mut cache, true);
+        assert_eq!(res.cards.len(), 1);
+        let card = &res.cards[0];
+        assert_eq!(card.injury_level, 2);
+        assert!(card.has_medallion);
+        assert_eq!(card.medallion_caption.as_str(), "DOWNED");
+        assert!(cache.persons.contains_key("u_down_seated"));
+        assert!(!cache.ships.contains_key("u_down_seated"));
     }
 }

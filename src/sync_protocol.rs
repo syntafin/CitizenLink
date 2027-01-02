@@ -1,11 +1,12 @@
 use crate::config::CitizenLinkSyncConfig;
 use crate::lookup::{
-    LookupDossierDto, LookupHistoryEntryDto, LookupSuggestionDto, OverlayKosAlert, WatchlistEntry,
+    LookupDossierDto, LookupHistoryEntryDto, LookupOrgDossierDto, LookupSuggestionDto,
+    OverlayKosAlert, WatchlistEntry,
 };
 use crate::state::{GameMode, PresenceState};
 use crate::telemetry::{
-    ActorVitalState, CrewRole, LocomotionState, MasterMode, OperatorMode, QuantumState,
-    TelemetrySnapshot, VehicleKind,
+    ActorVitalState, CrewRole, GameSessionState, LocomotionState, MasterMode, OperatorMode,
+    QuantumState, TelemetrySnapshot, VehicleKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -432,6 +433,12 @@ pub struct SyncUiState {
     #[serde(default)]
     pub lookup_dossier: Option<LookupDossierDto>,
     #[serde(default)]
+    pub lookup_org_loading: bool,
+    #[serde(default)]
+    pub lookup_org_error: Option<String>,
+    #[serde(default)]
+    pub lookup_org_dossier: Option<LookupOrgDossierDto>,
+    #[serde(default)]
     pub lookup_history_count: u32,
     #[serde(default)]
     pub lookup_history: Vec<LookupHistoryEntryDto>,
@@ -500,6 +507,12 @@ pub enum IpcCommand {
         #[serde(default)]
         source: String,
     },
+    LookupOrganization {
+        sid: String,
+        #[serde(default)]
+        force_refresh: bool,
+    },
+    ClearOrganizationLookup,
     SuggestCitizens {
         query: String,
     },
@@ -648,6 +661,12 @@ pub fn build_telemetry_payload(
             }
         }
 
+        let is_on_foot_or_eva = matches!(
+            tel.locomotion,
+            LocomotionState::OnFoot | LocomotionState::Eva
+        );
+        let is_frontend = tel.game_state == GameSessionState::FrontEnd;
+
         out.locomotion = Some(
             match tel.locomotion {
                 LocomotionState::Seated => "seated",
@@ -658,11 +677,15 @@ pub fn build_telemetry_payload(
             .to_string(),
         );
         out.crew_role = Some(
-            match tel.crew_role {
-                CrewRole::Pilot => "pilot",
-                CrewRole::Gunner => "gunner",
-                CrewRole::Crew => "crew",
-                CrewRole::Unknown => "unknown",
+            if is_on_foot_or_eva || is_frontend {
+                "unknown"
+            } else {
+                match tel.crew_role {
+                    CrewRole::Pilot => "pilot",
+                    CrewRole::Gunner => "gunner",
+                    CrewRole::Crew => "crew",
+                    CrewRole::Unknown => "unknown",
+                }
             }
             .to_string(),
         );
@@ -681,7 +704,9 @@ pub fn build_telemetry_payload(
         out.activity = out.operator_mode.clone();
 
         if cfg.share_ship {
-            if let Some(ref v) = tel.vehicle {
+            if is_on_foot_or_eva || is_frontend {
+                out.ship = None;
+            } else if let Some(ref v) = tel.vehicle {
                 let mut ship = ShipTelemetryPayload {
                     name: (!v.display_name.trim().is_empty())
                         .then(|| v.display_name.clone())
@@ -769,6 +794,9 @@ pub fn build_telemetry_payload(
                     }
                 }
                 out.ship = Some(ship);
+            } else if tel.locomotion == LocomotionState::Seated {
+                // Live-Telemetrie meldet Seated ohne VehicleFrame: kein veraltetes Game.log-Schiff senden.
+                out.ship = None;
             }
         }
 
@@ -1092,5 +1120,64 @@ mod tests {
         assert!(s_ship.qt_spool.is_none());
         assert!(s_ship.qt_calibration.is_none());
         assert!(s_ship.qt_distance_m.is_none());
+    }
+
+    #[test]
+    fn on_foot_and_eva_clear_stale_game_log_ship() {
+        let state = PresenceState {
+            env: Some("LIVE".into()),
+            mode: GameMode::PersistentUniverse {
+                system: Some("Nyx".into()),
+                shard: None,
+                region: None,
+                location: Some("Nyx I".into()),
+                jurisdiction: None,
+                armistice: false,
+                hangar_state: None,
+                quantum_status: None,
+                ship: Some("RSI Zeus Mk II ES".into()),
+                ship_owner: None,
+                manufacturer_key: Some("rsi".into()),
+            },
+            ..Default::default()
+        };
+        let cfg = CitizenLinkSyncConfig::default();
+
+        // Ohne Live-Telemetrie bleibt der Game.log-Fallback erhalten
+        let fallback = build_telemetry_payload(&state, None, &cfg, "01SESSION00000000000000000");
+        assert_eq!(
+            fallback.ship.as_ref().and_then(|s| s.name.as_deref()),
+            Some("RSI Zeus Mk II ES")
+        );
+
+        // OnFoot, EVA, Seated ohne VehicleFrame und FrontEnd löschen das veraltete Log-Schiff
+        for (game_state, loco) in [
+            (GameSessionState::InGame, LocomotionState::OnFoot),
+            (GameSessionState::InGame, LocomotionState::Eva),
+            (GameSessionState::InGame, LocomotionState::Seated),
+            (GameSessionState::FrontEnd, LocomotionState::Unknown),
+        ] {
+            let snap = TelemetrySnapshot {
+                game_state,
+                locomotion: loco,
+                crew_role: CrewRole::Pilot,
+                vehicle: None,
+                ..Default::default()
+            };
+            let payload =
+                build_telemetry_payload(&state, Some(&snap), &cfg, "01SESSION00000000000000000");
+            assert!(
+                payload.ship.is_none(),
+                "expected no ship for {:?}/{:?}, got {:?}",
+                game_state,
+                loco,
+                payload.ship
+            );
+            if matches!(loco, LocomotionState::OnFoot | LocomotionState::Eva)
+                || game_state == GameSessionState::FrontEnd
+            {
+                assert_eq!(payload.crew_role.as_deref(), Some("unknown"));
+            }
+        }
     }
 }
