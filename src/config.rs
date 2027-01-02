@@ -128,6 +128,11 @@ impl WidgetsConfig {
 pub struct Config {
     #[serde(default = "default_discord_app_id")]
     pub discord_app_id: String,
+    // Discord Rich Presence (Standard: aus für Neuinstallationen; bestehende Installationen migrieren auf aktiv + Hinweis)
+    #[serde(default)]
+    pub rich_presence_enabled: bool,
+    #[serde(default)]
+    pub rich_presence_opt_out_notice_pending: bool,
     #[serde(default = "default_sc_base_dirs")]
     pub sc_base_dirs: Vec<String>,
     #[serde(default)]
@@ -417,10 +422,7 @@ fn default_discord_app_id() -> String {
 }
 
 fn default_sc_base_dirs() -> Vec<String> {
-    vec![
-        r"D:\Roberts Space Industries\StarCitizen".to_string(),
-        r"C:\Program Files\Roberts Space Industries\StarCitizen".to_string(),
-    ]
+    Vec::new()
 }
 
 fn default_poll_interval() -> u64 {
@@ -447,6 +449,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             discord_app_id: default_discord_app_id(),
+            rich_presence_enabled: false,
+            rich_presence_opt_out_notice_pending: false,
             sc_base_dirs: default_sc_base_dirs(),
             preferred_env: String::new(),
             poll_interval_ms: default_poll_interval(),
@@ -525,8 +529,18 @@ impl Config {
 
     pub fn load(path: &Path) -> Self {
         if let Ok(content) = fs::read_to_string(path) {
+            let has_rp_key = toml::from_str::<toml::Value>(&content)
+                .ok()
+                .and_then(|v| v.as_table().map(|t| t.contains_key("rich_presence_enabled")))
+                .unwrap_or(false);
             match toml::from_str::<Config>(&content) {
-                Ok(cfg) => return cfg,
+                Ok(mut cfg) => {
+                    if !has_rp_key && cfg.setup_completed {
+                        cfg.rich_presence_enabled = true;
+                        cfg.rich_presence_opt_out_notice_pending = true;
+                    }
+                    return cfg;
+                }
                 Err(err) => {
                     eprintln!(
                         "Warnung: Konnte {} nicht parsen ({err}), nutze Defaults.",
@@ -928,11 +942,15 @@ pub fn resolve_writable_config_path() -> PathBuf {
 }
 
 pub fn discover_sc_base_dirs() -> Vec<String> {
-    let mut found = Vec::new();
+    let mut found: Vec<String> = Vec::new();
     let suffixes = [
-        r"Roberts Space Industries\StarCitizen",
         r"Program Files\Roberts Space Industries\StarCitizen",
+        r"Roberts Space Industries\StarCitizen",
         r"Program Files (x86)\Roberts Space Industries\StarCitizen",
+        r"Games\Roberts Space Industries\StarCitizen",
+        r"Games\StarCitizen",
+        r"Spiele\Roberts Space Industries\StarCitizen",
+        r"Spiele\StarCitizen",
         r"StarCitizen",
     ];
 
@@ -946,7 +964,7 @@ pub fn discover_sc_base_dirs() -> Vec<String> {
             let candidate = root_path.join(suffix);
             if has_any_sc_env(&candidate) {
                 let s = candidate.to_string_lossy().to_string();
-                if !found.contains(&s) {
+                if !found.iter().any(|existing| existing.eq_ignore_ascii_case(&s)) {
                     found.push(s);
                 }
             }
@@ -956,11 +974,49 @@ pub fn discover_sc_base_dirs() -> Vec<String> {
     found
 }
 
-pub fn has_any_sc_env(base_dir: &Path) -> bool {
+pub fn detect_sc_envs(base_dir: &Path) -> Vec<&'static str> {
     if !base_dir.is_dir() {
-        return false;
+        return Vec::new();
     }
-    ENV_DIRS.iter().any(|env| base_dir.join(env).is_dir())
+    ENV_DIRS
+        .iter()
+        .copied()
+        .filter(|env| base_dir.join(env).is_dir())
+        .collect()
+}
+
+pub fn has_any_sc_env(base_dir: &Path) -> bool {
+    !detect_sc_envs(base_dir).is_empty()
+}
+
+pub fn sanitize_initial_sc_dirs_with(
+    existing: &[String],
+    setup_completed: bool,
+    discovered: Vec<String>,
+) -> Vec<String> {
+    if setup_completed {
+        return existing.to_vec();
+    }
+
+    let mut result: Vec<String> = Vec::new();
+    for dir in discovered {
+        if !result.iter().any(|e| e.eq_ignore_ascii_case(&dir)) {
+            result.push(dir);
+        }
+    }
+    for dir in existing {
+        if Path::new(dir).is_dir() && !result.iter().any(|e| e.eq_ignore_ascii_case(dir)) {
+            result.push(dir.clone());
+        }
+    }
+    result
+}
+
+pub fn sanitize_initial_sc_dirs(existing: &[String], setup_completed: bool) -> Vec<String> {
+    if setup_completed {
+        return existing.to_vec();
+    }
+    sanitize_initial_sc_dirs_with(existing, false, discover_sc_base_dirs())
 }
 
 #[cfg(test)]
@@ -973,6 +1029,8 @@ mod tests {
         let tmp = env::temp_dir().join("scp_config_roundtrip_test.toml");
         let mut cfg = Config {
             discord_app_id: "12345".to_string(),
+            rich_presence_enabled: true,
+            rich_presence_opt_out_notice_pending: false,
             sc_base_dirs: vec![r"E:\Games\StarCitizen".to_string()],
             preferred_env: "PTU".to_string(),
             poll_interval_ms: 1500,
@@ -1013,6 +1071,8 @@ mod tests {
         let _ = fs::remove_file(&tmp);
 
         assert_eq!(loaded.discord_app_id, "12345");
+        assert!(loaded.rich_presence_enabled);
+        assert!(!loaded.rich_presence_opt_out_notice_pending);
         assert_eq!(loaded.sc_base_dirs, vec![r"E:\Games\StarCitizen"]);
         assert_eq!(loaded.preferred_env, "PTU");
         assert_eq!(loaded.telemetry_port, 3942);
@@ -1037,6 +1097,8 @@ mod tests {
         let _ = fs::remove_file(&tmp);
 
         assert_eq!(loaded.discord_app_id, "999");
+        assert!(loaded.rich_presence_enabled);
+        assert!(loaded.rich_presence_opt_out_notice_pending);
         assert_eq!(loaded.preferred_env, "LIVE");
         assert_eq!(loaded.language, "auto");
         assert!(loaded.use_telemetry);
@@ -1105,5 +1167,86 @@ mod tests {
         assert!(cfg.kos_sound_alert);
         assert!(cfg.overlay_show_kos_banner);
         assert_eq!(cfg.hotkey_quick_lookup, "Ctrl+Alt+L");
+    }
+
+    #[test]
+    fn default_sc_base_dirs_is_empty() {
+        assert!(Config::default().sc_base_dirs.is_empty());
+    }
+
+    #[test]
+    fn detect_sc_envs_reports_present_channels() {
+        let base = env::temp_dir().join(format!("citizenlink_detect_envs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("LIVE")).unwrap();
+        fs::create_dir_all(base.join("PTU")).unwrap();
+
+        let envs = detect_sc_envs(&base);
+        assert_eq!(envs, vec!["LIVE", "PTU"]);
+        assert!(has_any_sc_env(&base));
+
+        let missing = base.join("does_not_exist");
+        assert!(detect_sc_envs(&missing).is_empty());
+        assert!(!has_any_sc_env(&missing));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sanitize_initial_sc_dirs_drops_missing_defaults_on_first_run() {
+        let existing_temp = env::temp_dir().join(format!("citizenlink_existing_sc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&existing_temp);
+        fs::create_dir_all(&existing_temp).unwrap();
+
+        let legacy_missing = r"D:\NonExistent\Roberts Space Industries\StarCitizen".to_string();
+        let existing_str = existing_temp.to_string_lossy().to_string();
+        let discovered_str = r"E:\Games\StarCitizen".to_string();
+
+        // First run (setup_completed == false): drop missing defaults, keep discovered + real existing dirs
+        let first_run = sanitize_initial_sc_dirs_with(
+            &[legacy_missing.clone(), existing_str.clone()],
+            false,
+            vec![discovered_str.clone()],
+        );
+        assert_eq!(first_run, vec![discovered_str.clone(), existing_str.clone()]);
+
+        // First run with nothing discovered and only missing legacy defaults -> empty list
+        let first_run_empty = sanitize_initial_sc_dirs_with(&[legacy_missing.clone()], false, vec![]);
+        assert!(first_run_empty.is_empty());
+
+        // Subsequent run (setup_completed == true): preserve existing config unchanged
+        let rerun = sanitize_initial_sc_dirs_with(
+            &[legacy_missing.clone()],
+            true,
+            vec![discovered_str],
+        );
+        assert_eq!(rerun, vec![legacy_missing]);
+
+        let _ = fs::remove_dir_all(&existing_temp);
+    }
+
+    #[test]
+    fn fresh_config_defaults_rich_presence_disabled() {
+        let def = Config::default();
+        assert!(!def.rich_presence_enabled);
+        assert!(!def.rich_presence_opt_out_notice_pending);
+
+        let tmp_fresh = env::temp_dir().join("scp_config_fresh_rp_test.toml");
+        fs::write(&tmp_fresh, "setup_completed = false\n").expect("write fresh config");
+        let fresh = Config::load(&tmp_fresh);
+        let _ = fs::remove_file(&tmp_fresh);
+        assert!(!fresh.rich_presence_enabled);
+        assert!(!fresh.rich_presence_opt_out_notice_pending);
+
+        let tmp_explicit = env::temp_dir().join("scp_config_explicit_rp_off_test.toml");
+        fs::write(
+            &tmp_explicit,
+            "setup_completed = true\nrich_presence_enabled = false\n",
+        )
+        .expect("write explicit off config");
+        let explicit = Config::load(&tmp_explicit);
+        let _ = fs::remove_file(&tmp_explicit);
+        assert!(!explicit.rich_presence_enabled);
+        assert!(!explicit.rich_presence_opt_out_notice_pending);
     }
 }

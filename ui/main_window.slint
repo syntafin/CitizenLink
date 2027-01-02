@@ -109,6 +109,10 @@ export struct LookupWatchlistRow {
     org-tag: string,
     severity: string,
     reason: string,
+    target-type: string,
+    lookup-handle: string,
+    uee-id: string,
+    external-url: string,
 }
 
 export struct LookupOrgRow {
@@ -138,6 +142,8 @@ export component MainWindow inherits Window {
 
     // Status & Discord Preview
     in property <string> dash-pilot-headline;
+    in property <bool> rich-presence-enabled: false;
+    in property <bool> rp-optout-notice-pending: false;
     in property <bool> dash-presence-active: true;
     in property <string> telemetry-status-text;
     in property <int> telemetry-status-level;
@@ -191,6 +197,8 @@ export component MainWindow inherits Window {
     in property <[LedgerTransactionItem]> ledger-transactions;
 
     callback toggle-presence-paused();
+    callback dismiss-rp-optout-notice();
+    callback disable-rich-presence-from-notice();
     callback open-settings(int); // -1 = default tab, 1 = telemetry, 5 = blueprints API, 6 = widgets
     callback refresh-blueprints();
     callback clear-blueprints();
@@ -454,9 +462,9 @@ export component MainWindow inherits Window {
                                         height: 22px;
                                         y: (parent.height - self.height) / 2;
                                         border-radius: 11px;
-                                        background: root.dash-presence-active ? #1a3326 : #33291a;
+                                        background: !root.rich-presence-enabled ? #252830 : (root.dash-presence-active ? #1a3326 : #33291a);
                                         border-width: 1px;
-                                        border-color: root.dash-presence-active ? Theme.status-ok : Theme.status-warn;
+                                        border-color: !root.rich-presence-enabled ? Theme.border-strong : (root.dash-presence-active ? Theme.status-ok : Theme.status-warn);
 
                                         HorizontalLayout {
                                             padding-left: 10px;
@@ -469,13 +477,13 @@ export component MainWindow inherits Window {
                                                 height: 7px;
                                                 border-radius: 4px;
                                                 y: (parent.height - self.height) / 2;
-                                                background: root.dash-presence-active ? Theme.status-ok : Theme.status-warn;
+                                                background: !root.rich-presence-enabled ? Theme.text-muted : (root.dash-presence-active ? Theme.status-ok : Theme.status-warn);
                                             }
                                             Text {
-                                                text: root.dash-presence-active ? root.tr.dash-rpc-active : root.tr.dash-rpc-paused;
+                                                text: !root.rich-presence-enabled ? root.tr.dash-rpc-disabled : (root.dash-presence-active ? root.tr.dash-rpc-active : root.tr.dash-rpc-paused);
                                                 font-size: 11px;
                                                 font-weight: 600;
-                                                color: root.dash-presence-active ? Theme.status-ok : Theme.status-warn;
+                                                color: !root.rich-presence-enabled ? Theme.text-secondary : (root.dash-presence-active ? Theme.status-ok : Theme.status-warn);
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -483,7 +491,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 // Compact Discord Rich Presence bar
-                                Rectangle {
+                                if root.rich-presence-enabled : Rectangle {
                                     background: Theme.bg-discord;
                                     border-radius: 8px;
                                     border-width: 1px;
@@ -576,17 +584,65 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
                                 alignment: center;
 
-                                Button {
+                                if root.rich-presence-enabled : Button {
                                     text: root.dash-presence-active ? root.tr.dash-btn-pause : root.tr.dash-btn-resume;
                                     width: 176px;
                                     height: 34px;
                                     clicked => { root.toggle-presence-paused(); }
+                                }
+                                if !root.rich-presence-enabled : Button {
+                                    text: root.tr.dash-btn-rp-settings;
+                                    width: 176px;
+                                    height: 34px;
+                                    clicked => { root.open-settings(0); }
                                 }
                                 Button {
                                     text: root.tr.nav-widgets;
                                     width: 176px;
                                     height: 34px;
                                     clicked => { root.open-settings(6); }
+                                }
+                            }
+                        }
+
+                        if root.rich-presence-enabled && root.rp-optout-notice-pending : Rectangle {
+                            background: Theme.accent-bg;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 10px;
+                                alignment: space-between;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.tr.rp-optout-notice-text;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+
+                                    Button {
+                                        text: root.tr.rp-optout-btn-disable;
+                                        height: 28px;
+                                        clicked => { root.disable-rich-presence-from-notice(); }
+                                    }
+                                    Button {
+                                        text: root.tr.rp-optout-btn-dismiss;
+                                        primary: true;
+                                        height: 28px;
+                                        clicked => { root.dismiss-rp-optout-notice(); }
+                                    }
                                 }
                             }
                         }
@@ -2572,6 +2628,8 @@ export component MainWindow inherits Window {
                                 edited(val) => { root.lookup-query-edited(val); }
                                 accepted(val) => {
                                     root.lookup-suggestions-open = false;
+                                    root.lookup-show-history = false;
+                                    root.lookup-show-watchlist = false;
                                     root.lookup-search(val, false);
                                 }
                             }
@@ -2591,26 +2649,34 @@ export component MainWindow inherits Window {
                                 enabled: !root.lookup-loading;
                                 clicked => {
                                     root.lookup-suggestions-open = false;
+                                    root.lookup-show-history = false;
+                                    root.lookup-show-watchlist = false;
                                     root.lookup-search(root.lookup-query, false);
                                 }
                             }
-                            Button {
-                                text: "Verlauf (" + root.lookup-history-count + ")";
+                            ChoicePill {
+                                label: "Verlauf (" + root.lookup-history-count + ")";
                                 height: 34px;
+                                selected: root.lookup-show-history;
                                 clicked => {
                                     root.lookup-show-history = !root.lookup-show-history;
                                     root.lookup-show-watchlist = false;
                                     root.lookup-suggestions-open = false;
                                 }
                             }
-                            Button {
-                                text: "KoS (" + root.lookup-watchlist-count + ")";
+                            ChoicePill {
+                                label: "KoS (" + root.lookup-watchlist-count + ")";
                                 height: 34px;
+                                selected: root.lookup-show-watchlist;
+                                active-border: Theme.status-err;
+                                active-bg: #3a1a1f;
                                 clicked => {
                                     root.lookup-show-watchlist = !root.lookup-show-watchlist;
                                     root.lookup-show-history = false;
                                     root.lookup-suggestions-open = false;
-                                    root.lookup-refresh-watchlist();
+                                    if root.lookup-show-watchlist {
+                                        root.lookup-refresh-watchlist();
+                                    }
                                 }
                             }
                         }
@@ -2782,7 +2848,19 @@ export component MainWindow inherits Window {
                     }
 
                     if root.lookup-show-history : Card {
-                        SectionTitle { text: "Meine Lookups (" + root.lookup-history-count + ")"; }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+                            SectionTitle {
+                                text: "Meine Lookups (" + root.lookup-history-count + ")";
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: "Schließen";
+                                height: 26px;
+                                clicked => { root.lookup-show-history = false; }
+                            }
+                        }
                         if root.lookup-history-rows.length == 0 : MutedText { text: "Noch keine Lookups im Verlauf."; }
                         for row in root.lookup-history-rows : HorizontalLayout {
                             spacing: 8px;
@@ -2806,33 +2884,83 @@ export component MainWindow inherits Window {
                     }
 
                     if root.lookup-show-watchlist : Card {
-                        SectionTitle { text: "Lokaler KoS-Watchlist-Cache (" + root.lookup-watchlist-count + ")"; }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+                            SectionTitle {
+                                text: "KoS-Liste (" + root.lookup-watchlist-count + ")";
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: "Schließen";
+                                height: 26px;
+                                clicked => { root.lookup-show-watchlist = false; }
+                            }
+                        }
                         if root.lookup-watchlist-rows.length == 0 : MutedText { text: "Keine aktiven KoS-Einträge in deinen Organisationen."; }
                         for wl in root.lookup-watchlist-rows : Rectangle {
                             border-radius: 6px;
-                            background: #231417;
+                            background: (wl.lookup-handle != "" && wl-touch.has-hover) ? #32191d : #231417;
                             border-width: 1px;
-                            border-color: Theme.status-err;
-                            VerticalLayout {
-                                padding: 8px;
-                                spacing: 2px;
-                                Text {
-                                    text: "[" + wl.org-tag + "] " + wl.label + " · " + wl.severity;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    color: #ff8a8a;
+                            border-color: (wl.lookup-handle != "" && wl-touch.has-hover) ? #ff8a8a : Theme.status-err;
+
+                            wl-touch := TouchArea {
+                                mouse-cursor: wl.lookup-handle != "" ? pointer : default;
+                                clicked => {
+                                    if wl.lookup-handle != "" {
+                                        root.lookup-query = wl.lookup-handle;
+                                        root.lookup-show-watchlist = false;
+                                        root.lookup-show-history = false;
+                                        root.lookup-suggestions-open = false;
+                                        root.lookup-search(wl.lookup-handle, false);
+                                    }
                                 }
-                                Text {
-                                    text: wl.reason;
-                                    font-size: 11px;
-                                    color: Theme.text-primary;
-                                    wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 10px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "[" + wl.org-tag + "] " + wl.label + (wl.uee-id != "" ? (" " + wl.uee-id) : "") + " · " + wl.severity;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: #ff8a8a;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: wl.reason;
+                                        font-size: 11px;
+                                        color: Theme.text-primary;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                if wl.lookup-handle != "" : Button {
+                                    text: "Im Lookup öffnen";
+                                    height: 28px;
+                                    clicked => {
+                                        root.lookup-query = wl.lookup-handle;
+                                        root.lookup-show-watchlist = false;
+                                        root.lookup-show-history = false;
+                                        root.lookup-suggestions-open = false;
+                                        root.lookup-search(wl.lookup-handle, false);
+                                    }
+                                }
+                                if wl.lookup-handle == "" && wl.external-url != "" : Button {
+                                    text: "RSI-Org";
+                                    height: 28px;
+                                    clicked => { root.lookup-open-profile(wl.external-url); }
                                 }
                             }
                         }
                     }
 
-                    if root.lookup-has-dossier && root.lookup-is-kos : Rectangle {
+                    if root.lookup-has-dossier && root.lookup-is-kos && !root.lookup-show-history && !root.lookup-show-watchlist : Rectangle {
                         border-radius: 8px;
                         background: #361317;
                         border-width: 1px;
@@ -2855,7 +2983,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.lookup-has-dossier : Card {
+                    if root.lookup-has-dossier && !root.lookup-show-history && !root.lookup-show-watchlist : Card {
                         HorizontalLayout {
                             alignment: space-between;
                             spacing: 12px;
@@ -2934,7 +3062,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.lookup-has-dossier : Card {
+                    if root.lookup-has-dossier && !root.lookup-show-history && !root.lookup-show-watchlist : Card {
                         HorizontalLayout {
                             alignment: space-between;
                             SectionTitle { text: "Standing (" + root.lookup-standing-count + ")"; }
@@ -2985,7 +3113,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.lookup-has-dossier : Card {
+                    if root.lookup-has-dossier && !root.lookup-show-history && !root.lookup-show-watchlist : Card {
                         SectionTitle { text: "Notizen (" + root.lookup-note-rows.length + ")"; }
                         HorizontalLayout {
                             spacing: 8px;

@@ -5,8 +5,9 @@ use crate::blueprints::{
 };
 use crate::config::{
     clear_main_window_close_request, current_unix_ms, is_presence_paused,
-    is_shutdown_all_requested_since, resolve_config_path, set_presence_paused,
-    take_main_window_close_request, Config, WidgetId,
+    is_shutdown_all_requested_since, request_config_reload, resolve_config_path,
+    resolve_writable_config_path, set_presence_paused, take_main_window_close_request, Config,
+    WidgetId,
 };
 use crate::economy::{EconomySession, EconomyStore, LedgerTimeframe, TxFilter};
 use crate::economy_chart::{build_chart_points, render_wealth_chart};
@@ -2024,7 +2025,9 @@ fn sync_main_window(
         _ => "CitizenLink".to_string(),
     };
     win.set_dash_pilot_headline(headline.into());
-    win.set_dash_presence_active(!is_presence_paused());
+    win.set_rich_presence_enabled(st.config.rich_presence_enabled);
+    win.set_rp_optout_notice_pending(st.config.rich_presence_opt_out_notice_pending);
+    win.set_dash_presence_active(st.config.rich_presence_enabled && !is_presence_paused());
 
     // Discord Rich Presence preview
     let (rendered, is_live) = if let Some(ref snap) = live_snap {
@@ -2141,10 +2144,54 @@ pub fn run_main_window(initial_tab: i32) {
         let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         win.on_toggle_presence_paused(move || {
+            let mut st = st_rc.borrow_mut();
+            if !st.config.rich_presence_enabled {
+                return;
+            }
             let next_paused = !is_presence_paused();
             set_presence_paused(next_paused);
             if let Some(w) = weak.upgrade() {
-                let mut st = st_rc.borrow_mut();
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_dismiss_rp_optout_notice(move || {
+            let mut st = st_rc.borrow_mut();
+            st.config.rich_presence_opt_out_notice_pending = false;
+            if let Err(err) = st.config.save(&resolve_writable_config_path()) {
+                eprintln!("Warnung: Konnte Konfiguration nicht speichern ({err})");
+            }
+            st.config_mtime = fs::metadata(resolve_config_path())
+                .and_then(|m| m.modified())
+                .ok();
+            request_config_reload();
+            if let Some(w) = weak.upgrade() {
+                sync_main_window(&w, &mut st, &models_rc, &icons_rc);
+            }
+        });
+    }
+    {
+        let st_rc = Rc::clone(&state);
+        let models_rc = Rc::clone(&models);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_disable_rich_presence_from_notice(move || {
+            let mut st = st_rc.borrow_mut();
+            st.config.rich_presence_enabled = false;
+            st.config.rich_presence_opt_out_notice_pending = false;
+            if let Err(err) = st.config.save(&resolve_writable_config_path()) {
+                eprintln!("Warnung: Konnte Konfiguration nicht speichern ({err})");
+            }
+            st.config_mtime = fs::metadata(resolve_config_path())
+                .and_then(|m| m.modified())
+                .ok();
+            request_config_reload();
+            if let Some(w) = weak.upgrade() {
                 sync_main_window(&w, &mut st, &models_rc, &icons_rc);
             }
         });
@@ -2659,6 +2706,8 @@ pub fn run_main_window(initial_tab: i32) {
             pending.set(false);
             if let Some(w) = weak.upgrade() {
                 w.set_lookup_suggestions_open(false);
+                w.set_lookup_show_history(false);
+                w.set_lookup_show_watchlist(false);
                 w.set_lookup_suggest_loading(false);
                 w.set_lookup_suggest_degraded(false);
                 w.set_lookup_suggest_error("".into());
@@ -3278,23 +3327,53 @@ fn apply_lookup_state_to_main_window(
         .kos_watchlist
         .iter()
         .map(|w| {
-            let label = if w.target_type == "rsi_org" {
-                w.target_rsi_org_name
+            let (label, lookup_handle, uee_id, external_url) = if w.target_type == "rsi_org" {
+                let name = w
+                    .target_rsi_org_name
                     .as_deref()
-                    .or(w.target_rsi_org_sid.as_deref())
-                    .unwrap_or("RSI-Org")
-                    .to_string()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let sid = w
+                    .target_rsi_org_sid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let lbl = match (name, sid) {
+                    (Some(n), Some(s)) if !n.eq_ignore_ascii_case(s) => format!("{n} [{s}]"),
+                    (Some(n), _) => n.to_string(),
+                    (None, Some(s)) => s.to_string(),
+                    (None, None) => "RSI-Org".to_string(),
+                };
+                let url = sid
+                    .map(|s| format!("https://robertsspaceindustries.com/orgs/{s}"))
+                    .unwrap_or_default();
+                (lbl, String::new(), String::new(), url)
             } else {
-                w.handles
+                let handle = w
+                    .handles
                     .first()
-                    .cloned()
-                    .unwrap_or_else(|| "Spieler".to_string())
+                    .map(|h| h.trim().to_string())
+                    .unwrap_or_default();
+                let lbl = if !handle.is_empty() {
+                    handle.clone()
+                } else {
+                    "Spieler".to_string()
+                };
+                let id_str = w
+                    .uee_record_id
+                    .map(|id| format!("#{id}"))
+                    .unwrap_or_default();
+                (lbl, handle, id_str, String::new())
             };
             LookupWatchlistRow {
                 label: label.into(),
                 org_tag: w.organization_tag.as_str().into(),
                 severity: crate::lookup::severity_label_de(&w.severity).into(),
                 reason: w.reason.as_str().into(),
+                target_type: w.target_type.as_str().into(),
+                lookup_handle: lookup_handle.into(),
+                uee_id: uee_id.into(),
+                external_url: external_url.into(),
             }
         })
         .collect();

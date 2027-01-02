@@ -1,10 +1,12 @@
 discord_app_id = "1573256731809554483"
 
-# Basis-Ordner, in denen nach LIVE / PTU / EPTU / TECH-PREVIEW gesucht wird
-sc_base_dirs = [
-    "D:\\Roberts Space Industries\\StarCitizen",
-    "C:\\Program Files\\Roberts Space Industries\\StarCitizen",
-]
+# Discord Rich Presence aktivieren (standardmäßig aus)
+rich_presence_enabled = false
+
+# Basis-Ordner, in denen nach LIVE / PTU / EPTU / TECH-PREVIEW gesucht wird.
+# Leer lassen: CitizenLink sucht beim ersten Start automatisch nach installierten Ordnern.
+# Alternativ können Ordner im Einrichtungs-Assistenten oder in den Einstellungen hinterlegt werden.
+sc_base_dirs = []
 
 # Optional: festes Environment erzwingen (z. B. "PTU" oder "LIVE").
 # Leer lassen für automatische Erkennung anhand der neuesten Game.log.

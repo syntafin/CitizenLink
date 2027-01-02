@@ -106,7 +106,7 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
 
         let mut last_process_check = Instant::now() - Duration::from_secs(10);
         let mut active_process: Option<StarCitizenProcess> = None;
-        let mut was_active = true;
+        let mut was_discord_active = config.rich_presence_enabled;
 
         // Hintergrund-Updatecheck (5s nach Start, dann alle 6h)
         let mut last_update_check = Instant::now() - AUTO_UPDATE_INTERVAL + Duration::from_secs(5);
@@ -143,6 +143,9 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 downed_trigger.reset();
                 discord.close();
                 discord = DiscordClient::new(config.discord_app_id.clone());
+                was_discord_active = config.rich_presence_enabled
+                    && w_active.load(Ordering::SeqCst)
+                    && !config::is_presence_paused();
                 sync_handle.notify_config_reloaded();
                 let _ = proxy.send_event(AppEvent::ConfigReloaded);
             }
@@ -155,19 +158,22 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                 let _ = proxy.send_event(AppEvent::FocusOrOpenMainTab(tab));
             }
 
-            let is_active = w_active.load(Ordering::SeqCst) && !config::is_presence_paused();
-            if is_active != was_active {
-                let _ = proxy.send_event(AppEvent::PresenceActiveChanged(is_active));
-            }
-            if !is_active {
-                if was_active {
-                    discord.clear();
-                    was_active = false;
+            let discord_enabled = config.rich_presence_enabled;
+            let discord_active =
+                discord_enabled && w_active.load(Ordering::SeqCst) && !config::is_presence_paused();
+            if !discord_enabled {
+                discord.close();
+                if was_discord_active {
+                    was_discord_active = false;
+                    let _ = proxy.send_event(AppEvent::PresenceActiveChanged(true));
                 }
-                thread::sleep(Duration::from_millis(300));
-                continue;
+            } else if discord_active != was_discord_active {
+                if !discord_active {
+                    discord.clear();
+                }
+                was_discord_active = discord_active;
+                let _ = proxy.send_event(AppEvent::PresenceActiveChanged(discord_active));
             }
-            was_active = true;
 
             if config.require_running_process
                 && last_process_check.elapsed() >= Duration::from_secs(2)
@@ -281,8 +287,10 @@ fn spawn_worker(proxy: winit::event_loop::EventLoopProxy<AppEvent>) -> WorkerSta
                     || snap.is_some()
                     || (config.require_running_process && active_process.is_some())
                 {
-                    let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
-                    discord.update(&rendered);
+                    if discord_active {
+                        let rendered = state.render_with_telemetry(lang, &config, snap.as_ref());
+                        discord.update(&rendered);
+                    }
                     sync_handle.push_telemetry(&state, snap.as_ref(), game_running);
 
                     // Passive Game.log trigger: foreign ship owner matched against 0-ms KoS watchlist
@@ -483,12 +491,15 @@ impl TrayApp {
         self.lang = Language::from_config_str(&cfg.language);
         let tr = self.lang.strings();
 
-        let is_active = self
-            .worker
-            .as_ref()
-            .map(|w| w.active.load(Ordering::SeqCst))
-            .unwrap_or(true)
-            && !config::is_presence_paused();
+        let is_active = if !cfg.rich_presence_enabled {
+            true
+        } else {
+            self.worker
+                .as_ref()
+                .map(|w| w.active.load(Ordering::SeqCst))
+                .unwrap_or(true)
+                && !config::is_presence_paused()
+        };
         self.status_item.set_text(format!(
             "CitizenLink v{} • {}",
             updater::normalized_version(),
@@ -665,8 +676,10 @@ impl ApplicationHandler<AppEvent> for TrayApp {
                         self.spawn_settings_window("--settings");
                     }
                     hotkeys::GlobalHotkeyAction::TogglePresencePause => {
-                        config::set_presence_paused(!config::is_presence_paused());
-                        self.refresh_tray_from_config();
+                        if Config::load(&resolve_config_path()).rich_presence_enabled {
+                            config::set_presence_paused(!config::is_presence_paused());
+                            self.refresh_tray_from_config();
+                        }
                     }
                 }
                 return;
@@ -886,6 +899,9 @@ fn main() {
     }
     if args.iter().any(|a| a == "--onboarding") {
         let saved = settings_ui::run_onboarding_window();
+        if saved {
+            config::request_config_reload();
+        }
         std::process::exit(if saved { 0 } else { 2 });
     }
     if let Some(pos) = args.iter().position(|a| a == "--downed-alert") {

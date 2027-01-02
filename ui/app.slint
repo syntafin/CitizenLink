@@ -1,6 +1,7 @@
 import { Button, Switch, ComboBox, LineEdit, ScrollView, AboutSlint } from "std-widgets.slint";
 import {
     Theme,
+    ScDirItem,
     BlockItem,
     ChannelStatus,
     ToggleItem,
@@ -59,6 +60,7 @@ import {
 } from "overlay.slint";
 
 export {
+    ScDirItem,
     BlockItem,
     ChannelStatus,
     ToggleItem,
@@ -391,14 +393,20 @@ export component SettingsWindow inherits Window {
     in-out property <int> language-index;
     in property <[string]> env-options;
     in-out property <int> env-index;
-    in property <[string]> sc-dirs;
+    in property <[ScDirItem]> sc-dirs;
+    in property <bool> is-picking-dir: false;
+    in property <string> dir-feedback;
+    in property <bool> dir-feedback-ok: false;
     in-out property <bool> require-running-process;
     in-out property <bool> autostart-enabled;
+    in-out property <bool> rich-presence-enabled: false;
+    in property <bool> rp-optout-notice-pending: false;
     in property <bool> is-checking-update;
     in property <string> update-status-text;
     in property <int> update-status-level; // 0=muted, 1=ok, 2=err
 
     // Callbacks
+    callback toggle-rich-presence-enabled(bool);
     callback scenario-changed(int);
     callback use-live-toggled(bool);
     callback select-preset(int);
@@ -480,6 +488,7 @@ export component SettingsWindow inherits Window {
     callback select-language(int);
     callback select-env(int);
     callback add-sc-dir();
+    callback auto-detect-dirs();
     callback remove-sc-dir(int);
     callback toggle-require-process(bool);
     callback toggle-autostart(bool);
@@ -741,9 +750,31 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    // TAB 0: Darstellung & Layout
+                    // TAB 0: Rich Presence
                     if root.active-tab == 0 : VerticalLayout {
                         spacing: 16px;
+
+                        Card {
+                            SectionTitle { text: root.tr.rp-title; }
+                            SettingToggleRow {
+                                label: root.tr.rp-enable-label;
+                                description: root.tr.rp-enable-desc;
+                                checked <=> root.rich-presence-enabled;
+                                toggled(v) => { root.toggle-rich-presence-enabled(v); }
+                            }
+                            if !root.rich-presence-enabled : MutedText {
+                                text: root.tr.rp-disabled-hint;
+                            }
+                            if root.rich-presence-enabled && root.rp-optout-notice-pending : Text {
+                                text: root.tr.rp-optout-notice-text;
+                                font-size: 12px;
+                                color: Theme.accent;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.rich-presence-enabled : VerticalLayout {
+                            spacing: 16px;
 
                         DiscordPreviewCard {
                             tr: root.tr;
@@ -1018,6 +1049,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
+                        }
                     }
 
                     // TAB 1: Telemetrie
@@ -1112,6 +1144,23 @@ export component SettingsWindow inherits Window {
                             SectionTitle { text: root.tr.privacy-title; }
                             MutedText { text: root.tr.privacy-subtitle; }
 
+                            if !root.rich-presence-enabled : Rectangle {
+                                background: #1b1e23;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    Text {
+                                        text: root.tr.privacy-rp-disabled-hint;
+                                        font-size: 12px;
+                                        color: Theme.status-warn;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
                             for item[idx] in root.privacy-toggles : VerticalLayout {
                                 spacing: 10px;
 
@@ -1199,7 +1248,11 @@ export component SettingsWindow inherits Window {
                         ScDirsSection {
                             tr: root.tr;
                             sc-dirs: root.sc-dirs;
+                            is-picking-dir: root.is-picking-dir;
+                            dir-feedback: root.dir-feedback;
+                            dir-feedback-ok: root.dir-feedback-ok;
                             add-dir => { root.add-sc-dir(); }
+                            auto-detect-dirs => { root.auto-detect-dirs(); }
                             remove-dir(idx) => { root.remove-sc-dir(idx); }
                         }
 
@@ -1399,7 +1452,7 @@ export component SettingsWindow inherits Window {
                                 checked <=> root.lookup-log-trigger-enabled;
                             }
                             SettingToggleRow {
-                                label: "Clipboard-Auto-Check (Opt-in, nur bei laufendem Spiel, lokal gegen KoS-Cache)";
+                                label: "Clipboard-Auto-Check (Opt-in, nur bei laufendem Spiel, lokal gegen KoS-Liste)";
                                 checked <=> root.lookup-clipboard-auto-check;
                             }
                             HorizontalLayout {
@@ -2248,7 +2301,10 @@ export component OnboardingWindow inherits Window {
     // Step 1: Language & SC dirs
     in property <[string]> language-options;
     in-out property <int> language-index;
-    in property <[string]> sc-dirs;
+    in property <[ScDirItem]> sc-dirs;
+    in property <bool> is-picking-dir: false;
+    in property <string> dir-feedback;
+    in property <bool> dir-feedback-ok: false;
 
     // Step 2: Telemetry
     in-out property <string> passphrase-text;
@@ -2274,12 +2330,15 @@ export component OnboardingWindow inherits Window {
     in property <string> telemetry-status-text;
     in property <int> telemetry-status-level;
     in property <int> active-preset;
+    in-out property <bool> rich-presence-enabled: false;
     in-out property <bool> autostart-enabled;
     in-out property <bool> require-running-process;
 
     // Widgets settings tab (tab 6)
     in property <[WidgetConfigItem]> widget-config-items;
     in-out property <bool> widgets-show-session-delta: true;
+
+    callback toggle-rich-presence-enabled(bool);
 
     callback toggle-widget(int, bool);
     callback move-widget-up(int);
@@ -2292,6 +2351,7 @@ export component OnboardingWindow inherits Window {
 
     callback select-language(int);
     callback add-sc-dir();
+    callback auto-detect-dirs();
     callback remove-sc-dir(int);
     callback passphrase-edited(string);
     callback toggle-show-passphrase();
@@ -2384,7 +2444,11 @@ export component OnboardingWindow inherits Window {
                     ScDirsSection {
                         tr: root.tr;
                         sc-dirs: root.sc-dirs;
+                        is-picking-dir: root.is-picking-dir;
+                        dir-feedback: root.dir-feedback;
+                        dir-feedback-ok: root.dir-feedback-ok;
                         add-dir => { root.add-sc-dir(); }
+                        auto-detect-dirs => { root.auto-detect-dirs(); }
                         remove-dir(idx) => { root.remove-sc-dir(idx); }
                     }
                 }
@@ -2455,45 +2519,61 @@ export component OnboardingWindow inherits Window {
                 if root.step == 2 : VerticalLayout {
                     spacing: 16px;
 
-                    DiscordPreviewCard {
-                        tr: root.tr;
-                        details-text: root.preview-details;
-                        state-text: root.preview-state;
-                        hover-text: root.preview-hover;
-                        timer-text: root.preview-timer;
-                        char-count-text: root.preview-char-count;
-                        char-count-warn: root.preview-char-warn;
-                        large-icon: root.preview-large-icon;
-                        has-small-icon: root.preview-has-small-icon;
-                        small-icon: root.preview-small-icon;
-                        live-connected: root.live-connected;
-                        show-live-data: root.show-live-data;
-                        telemetry-status-text: root.telemetry-status-text;
-                        telemetry-status-level: root.telemetry-status-level;
-                        compact: true;
+                    Card {
+                        SectionTitle { text: root.tr.rp-title; }
+                        SettingToggleRow {
+                            label: root.tr.ob-rp-enable-label;
+                            description: root.tr.ob-rp-enable-desc;
+                            checked <=> root.rich-presence-enabled;
+                            toggled(v) => { root.toggle-rich-presence-enabled(v); }
+                        }
+                    }
+
+                    if root.rich-presence-enabled : VerticalLayout {
+                        spacing: 16px;
+
+                        DiscordPreviewCard {
+                            tr: root.tr;
+                            details-text: root.preview-details;
+                            state-text: root.preview-state;
+                            hover-text: root.preview-hover;
+                            timer-text: root.preview-timer;
+                            char-count-text: root.preview-char-count;
+                            char-count-warn: root.preview-char-warn;
+                            large-icon: root.preview-large-icon;
+                            has-small-icon: root.preview-has-small-icon;
+                            small-icon: root.preview-small-icon;
+                            live-connected: root.live-connected;
+                            show-live-data: root.show-live-data;
+                            telemetry-status-text: root.telemetry-status-text;
+                            telemetry-status-level: root.telemetry-status-level;
+                            compact: true;
+                        }
+
+                        Card {
+                            SectionTitle { text: root.tr.presets-title; }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                ChoicePill { label: root.tr.preset-standard; selected: root.active-preset == 0; clicked => { root.select-preset(0); } }
+                                ChoicePill { label: root.tr.preset-compact; selected: root.active-preset == 1; clicked => { root.select-preset(1); } }
+                                ChoicePill { label: root.tr.preset-detailed; selected: root.active-preset == 2; clicked => { root.select-preset(2); } }
+                                ChoicePill { label: root.tr.preset-streamer; selected: root.active-preset == 3; clicked => { root.select-preset(3); } }
+                            }
+                        }
                     }
 
                     Card {
-                        SectionTitle { text: root.tr.presets-title; }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-
-                            ChoicePill { label: root.tr.preset-standard; selected: root.active-preset == 0; clicked => { root.select-preset(0); } }
-                            ChoicePill { label: root.tr.preset-compact; selected: root.active-preset == 1; clicked => { root.select-preset(1); } }
-                            ChoicePill { label: root.tr.preset-detailed; selected: root.active-preset == 2; clicked => { root.select-preset(2); } }
-                            ChoicePill { label: root.tr.preset-streamer; selected: root.active-preset == 3; clicked => { root.select-preset(3); } }
-                        }
-
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
-
                         SettingToggleRow {
                             label: root.tr.autostart-label;
                             description: root.tr.autostart-desc;
                             checked <=> root.autostart-enabled;
                             toggled(v) => { root.toggle-autostart(v); }
                         }
+
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
 
                         SettingToggleRow {
                             label: root.tr.require-process-label;

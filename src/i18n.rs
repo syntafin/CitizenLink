@@ -155,6 +155,8 @@ pub struct Strings {
     pub settings_env_desc: &'static str,
     pub settings_dirs_label: &'static str,
     pub settings_dirs_desc: &'static str,
+    pub settings_dirs_example: &'static str,
+    pub settings_dirs_auto_detect: &'static str,
     pub settings_dirs_add: &'static str,
     pub settings_dirs_empty: &'static str,
     pub settings_require_process_desc: &'static str,
@@ -405,9 +407,11 @@ pub const DE: Strings = Strings {
     settings_env_label: "Environment",
     settings_env_desc: "Auto erkennt automatisch die zuletzt gestartete Version (LIVE, PTU, EPTU, TECH-PREVIEW).",
     settings_dirs_label: "Star Citizen-Ordner",
-    settings_dirs_desc: "Basisordner, in denen nach LIVE / PTU / EPTU / TECH-PREVIEW gesucht wird.",
+    settings_dirs_desc: "Wähle deinen Star Citizen-Installationsordner (den Ordner, der LIVE / PTU / EPTU / TECH-PREVIEW enthält). CitizenLink liest daraus die Game.log für Spielstatus & Blueprints und prüft optional die user.cfg für Telemetrie.",
+    settings_dirs_example: "Beispiel: C:\\Program Files\\Roberts Space Industries\\StarCitizen — wenn du direkt einen LIVE- oder PTU-Ordner auswählst, wird automatisch der übergeordnete Ordner übernommen.",
+    settings_dirs_auto_detect: "Automatisch suchen",
     settings_dirs_add: "Ordner hinzufügen...",
-    settings_dirs_empty: "Noch kein Ordner hinterlegt.",
+    settings_dirs_empty: "Kein Star Citizen-Ordner hinterlegt. Klicke auf «Automatisch suchen» oder «Ordner hinzufügen...», um deinen Installationsordner festzulegen. Du kannst auch ohne Ordner fortfahren — Game.log-Erkennung, Blueprints und die user.cfg-Prüfung funktionieren dann jedoch erst, sobald ein Ordner in den Einstellungen hinterlegt ist.",
     settings_require_process_desc: "Leert deinen Discord-Status automatisch, sobald StarCitizen.exe beendet wird.",
     settings_autostart_desc: "Startet CitizenLink automatisch beim Anmelden in Windows.",
     settings_use_telemetry_label: "Telemetrie-API verwenden",
@@ -444,7 +448,7 @@ pub const DE: Strings = Strings {
     tel_setup_refresh_btn: "Erneut prüfen",
     tel_setup_applied_hint: "Eingerichtet! Bitte RSI Launcher & Star Citizen neu starten, falls das Spiel gerade läuft.",
 
-    settings_tab_layout: "Darstellung & Layout",
+    settings_tab_layout: "Rich Presence",
     conn_status_disabled: "Telemetrie deaktiviert (nur Game.log)",
     conn_status_missing_pass: "Passphrase fehlt — Fallback auf Game.log",
     conn_status_connecting: "Verbinde mit Star Citizen...",
@@ -523,7 +527,7 @@ pub const DE: Strings = Strings {
     onboarding_title: "CitizenLink – Einrichtung",
     onboarding_step1: "1. Spielordner",
     onboarding_step2: "2. Live-Telemetrie",
-    onboarding_step3: "3. Darstellung & Start",
+    onboarding_step3: "3. Rich Presence & Start",
     onboarding_back: "Zurück",
     onboarding_next: "Weiter",
     onboarding_finish: "Einrichtung abschließen",
@@ -638,9 +642,11 @@ pub const EN: Strings = Strings {
     settings_env_label: "Environment",
     settings_env_desc: "Auto detects the most recently launched version (LIVE, PTU, EPTU, TECH-PREVIEW).",
     settings_dirs_label: "Star Citizen Folders",
-    settings_dirs_desc: "Base folders searched for LIVE / PTU / EPTU / TECH-PREVIEW.",
+    settings_dirs_desc: "Select your Star Citizen installation folder (the folder containing LIVE / PTU / EPTU / TECH-PREVIEW). CitizenLink reads Game.log from here for status & blueprints and optionally checks user.cfg for telemetry.",
+    settings_dirs_example: "Example: C:\\Program Files\\Roberts Space Industries\\StarCitizen — if you pick a LIVE or PTU folder directly, its parent folder is used automatically.",
+    settings_dirs_auto_detect: "Auto-detect",
     settings_dirs_add: "Add Folder...",
-    settings_dirs_empty: "No folder configured yet.",
+    settings_dirs_empty: "No Star Citizen folder configured yet. Click «Auto-detect» or «Add Folder...» to select your installation folder. You can still continue without one, but Game.log detection, blueprints, and user.cfg checks will only work once a folder is added in Settings.",
     settings_require_process_desc: "Automatically clears your Discord status when StarCitizen.exe closes.",
     settings_autostart_desc: "Starts CitizenLink automatically when signing in to Windows.",
     settings_use_telemetry_label: "Use Telemetry API",
@@ -677,7 +683,7 @@ pub const EN: Strings = Strings {
     tel_setup_refresh_btn: "Re-check",
     tel_setup_applied_hint: "Configured! Please restart RSI Launcher & Star Citizen if currently running.",
 
-    settings_tab_layout: "Appearance & Layout",
+    settings_tab_layout: "Rich Presence",
     conn_status_disabled: "Telemetry disabled (Game.log only)",
     conn_status_missing_pass: "Passphrase missing — using Game.log fallback",
     conn_status_connecting: "Connecting to Star Citizen...",
@@ -756,7 +762,7 @@ pub const EN: Strings = Strings {
     onboarding_title: "CitizenLink – Setup",
     onboarding_step1: "1. Game Folder",
     onboarding_step2: "2. Live Telemetry",
-    onboarding_step3: "3. Appearance & Launch",
+    onboarding_step3: "3. Rich Presence & Launch",
     onboarding_back: "Back",
     onboarding_next: "Next",
     onboarding_finish: "Finish Setup",
@@ -871,9 +877,11 @@ pub const FR: Strings = Strings {
     settings_env_label: "Environnement",
     settings_env_desc: "Auto détecte automatiquement la dernière version lancée (LIVE, PTU, EPTU, TECH-PREVIEW).",
     settings_dirs_label: "Dossiers Star Citizen",
-    settings_dirs_desc: "Dossiers de base où rechercher LIVE / PTU / EPTU / TECH-PREVIEW.",
+    settings_dirs_desc: "Choisissez votre dossier d'installation Star Citizen (celui contenant LIVE / PTU / EPTU / TECH-PREVIEW). CitizenLink y lit Game.log pour le statut et les plans (blueprints), et vérifie user.cfg pour la télémétrie.",
+    settings_dirs_example: "Exemple : C:\\Program Files\\Roberts Space Industries\\StarCitizen — si vous sélectionnez directement LIVE ou PTU, le dossier parent est utilisé automatiquement.",
+    settings_dirs_auto_detect: "Détection auto",
     settings_dirs_add: "Ajouter un dossier...",
-    settings_dirs_empty: "Aucun dossier configuré pour l'instant.",
+    settings_dirs_empty: "Aucun dossier Star Citizen configuré. Cliquez sur «Détection auto» ou «Ajouter un dossier...» pour choisir votre dossier d'installation. Vous pouvez continuer sans dossier, mais la détection Game.log, les plans et la vérification user.cfg ne fonctionneront qu'une fois un dossier ajouté dans les paramètres.",
     settings_require_process_desc: "Efface automatiquement votre statut Discord dès que StarCitizen.exe se ferme.",
     settings_autostart_desc: "Lance CitizenLink automatiquement à l'ouverture de session Windows.",
     settings_use_telemetry_label: "Utiliser l'API de télémétrie",
@@ -910,7 +918,7 @@ pub const FR: Strings = Strings {
     tel_setup_refresh_btn: "Revérifier",
     tel_setup_applied_hint: "Configuré ! Veuillez redémarrer le RSI Launcher et Star Citizen s'ils sont ouverts.",
 
-    settings_tab_layout: "Affichage & Disposition",
+    settings_tab_layout: "Rich Presence",
     conn_status_disabled: "Télémétrie désactivée (Game.log uniquement)",
     conn_status_missing_pass: "Phrase secrète manquante — repli sur Game.log",
     conn_status_connecting: "Connexion à Star Citizen...",
@@ -989,7 +997,7 @@ pub const FR: Strings = Strings {
     onboarding_title: "CitizenLink – Configuration",
     onboarding_step1: "1. Dossier du jeu",
     onboarding_step2: "2. Télémétrie en direct",
-    onboarding_step3: "3. Affichage & Lancement",
+    onboarding_step3: "3. Rich Presence & Lancement",
     onboarding_back: "Retour",
     onboarding_next: "Suivant",
     onboarding_finish: "Terminer",
@@ -1017,5 +1025,22 @@ mod tests {
         assert_eq!(Language::De.strings().pu_in_verse, "Im Verse");
         assert_eq!(Language::En.strings().pu_in_verse, "In the Verse");
         assert_eq!(Language::Fr.strings().pu_in_verse, "Dans le Verse");
+
+        assert_ne!(
+            Language::De.strings().settings_dirs_example,
+            Language::En.strings().settings_dirs_example
+        );
+        assert_ne!(
+            Language::En.strings().settings_dirs_example,
+            Language::Fr.strings().settings_dirs_example
+        );
+        assert_ne!(
+            Language::De.strings().settings_dirs_auto_detect,
+            Language::En.strings().settings_dirs_auto_detect
+        );
+        assert_ne!(
+            Language::En.strings().settings_dirs_auto_detect,
+            Language::Fr.strings().settings_dirs_auto_detect
+        );
     }
 }

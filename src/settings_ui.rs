@@ -6,10 +6,11 @@ use crate::blueprints::{
     self, BlueprintEndpoint, BlueprintEndpointKind, BlueprintEvent, BlueprintHistoryStore,
 };
 use crate::config::{
-    current_unix_ms, discover_sc_base_dirs, is_app_restart_pending, is_presence_paused,
-    is_shutdown_all_requested_since, request_app_restart, request_config_reload,
-    resolve_config_path, resolve_writable_config_path, set_presence_paused,
-    take_app_restart_request, write_shutdown_all_signal, Config, UnknownVehicleMode, WidgetId,
+    current_unix_ms, detect_sc_envs, discover_sc_base_dirs, is_app_restart_pending,
+    is_presence_paused, is_shutdown_all_requested_since, request_app_restart,
+    request_config_reload, resolve_config_path, resolve_writable_config_path,
+    sanitize_initial_sc_dirs, set_presence_paused, take_app_restart_request,
+    write_shutdown_all_signal, Config, UnknownVehicleMode, WidgetId,
 };
 use crate::i18n::{Language, Strings};
 use crate::layout::{
@@ -30,10 +31,11 @@ use crate::telemetry_setup::{self, TelemetrySetupStatus};
 use crate::updater::{self, UpdateResult};
 use crate::wizard;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode as SlintTimerMode, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -163,16 +165,21 @@ struct SettingsState {
     // Global Hotkeys recorder (tab 9)
     recording_hotkey_slot: Option<i32>,
     recording_started_ms: u128,
+
+    // Star Citizen folder picker & UI model sync cache
+    picking_folder: Arc<AtomicBool>,
+    picked_dir_result: Arc<Mutex<Option<Option<PathBuf>>>>,
+    dir_feedback: Option<(String, bool)>,
+    ui_last_lang: Cell<Option<Language>>,
+    ui_sc_dirs_dirty: Cell<bool>,
 }
 
 impl SettingsState {
     fn new(config: Config, write_path: PathBuf, onboarding: bool) -> Self {
         let mut config = config;
         if onboarding {
-            let discovered = discover_sc_base_dirs();
-            if !discovered.is_empty() {
-                config.sc_base_dirs = discovered;
-            }
+            config.sc_base_dirs =
+                sanitize_initial_sc_dirs(&config.sc_base_dirs, config.setup_completed);
         }
         let telemetry_status = telemetry_setup::inspect_telemetry_setup(&config.sc_base_dirs);
         let stored_pass = secret_store::load_passphrase();
@@ -244,7 +251,138 @@ impl SettingsState {
             sync_test_result: Arc::new(Mutex::new(None)),
             recording_hotkey_slot: None,
             recording_started_ms: 0,
+            picking_folder: Arc::new(AtomicBool::new(false)),
+            picked_dir_result: Arc::new(Mutex::new(None)),
+            dir_feedback: None,
+            ui_last_lang: Cell::new(None),
+            ui_sc_dirs_dirty: Cell::new(true),
         }
+    }
+
+    fn start_pick_sc_dir(&self) -> bool {
+        if self.picking_folder.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let title = self
+            .active_language()
+            .strings()
+            .wizard_folder_picker_title
+            .to_string();
+        let picking_flag = Arc::clone(&self.picking_folder);
+        let result_slot = Arc::clone(&self.picked_dir_result);
+
+        thread::spawn(move || {
+            let picked = wizard::pick_folder(&title);
+            if let Ok(mut guard) = result_slot.lock() {
+                *guard = Some(picked);
+            }
+            picking_flag.store(false, Ordering::SeqCst);
+            let _ = slint::invoke_from_event_loop(|| {});
+        });
+        true
+    }
+
+    fn drain_picked_sc_dir(&mut self) -> bool {
+        let maybe_result = self
+            .picked_dir_result
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        let Some(maybe_picked) = maybe_result else {
+            return false;
+        };
+        if let Some(picked) = maybe_picked {
+            wizard::upsert_sc_base_dir(&mut self.config.sc_base_dirs, &picked);
+            self.telemetry_status =
+                telemetry_setup::inspect_telemetry_setup(&self.config.sc_base_dirs);
+            self.dir_feedback = None;
+            self.ui_sc_dirs_dirty.set(true);
+        }
+        true
+    }
+
+    fn remove_sc_dir_at(&mut self, idx: usize) {
+        if idx < self.config.sc_base_dirs.len() {
+            self.config.sc_base_dirs.remove(idx);
+            self.telemetry_status =
+                telemetry_setup::inspect_telemetry_setup(&self.config.sc_base_dirs);
+            self.dir_feedback = None;
+            self.ui_sc_dirs_dirty.set(true);
+        }
+    }
+
+    fn auto_detect_sc_dirs(&mut self) {
+        let discovered = discover_sc_base_dirs();
+        let lang = self.active_language();
+        if discovered.is_empty() {
+            let msg = match lang {
+                Language::De => "Keine Star Citizen-Installation automatisch gefunden – bitte Ordner manuell hinzufügen.",
+                Language::Fr => "Aucune installation Star Citizen trouvée automatiquement – veuillez ajouter le dossier manuellement.",
+                Language::En => "No Star Citizen installation found automatically — please add the folder manually.",
+            };
+            self.dir_feedback = Some((msg.to_string(), false));
+            return;
+        }
+
+        let mut added = 0usize;
+        for dir in &discovered {
+            if !self
+                .config
+                .sc_base_dirs
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(dir))
+            {
+                self.config.sc_base_dirs.push(dir.clone());
+                added += 1;
+            }
+        }
+        self.telemetry_status =
+            telemetry_setup::inspect_telemetry_setup(&self.config.sc_base_dirs);
+        self.ui_sc_dirs_dirty.set(true);
+
+        let total = discovered.len();
+        let msg = match lang {
+            Language::De => {
+                if added > 0 {
+                    if total == 1 {
+                        "1 Installation automatisch gefunden und hinzugefügt.".to_string()
+                    } else {
+                        format!("{total} Installationen automatisch gefunden ({added} neu hinzugefügt).")
+                    }
+                } else if total == 1 {
+                    "1 Installation gefunden (bereits in der Liste).".to_string()
+                } else {
+                    format!("{total} Installationen gefunden (alle bereits in der Liste).")
+                }
+            }
+            Language::Fr => {
+                if added > 0 {
+                    if total == 1 {
+                        "1 installation trouvée automatiquement et ajoutée.".to_string()
+                    } else {
+                        format!("{total} installations trouvées automatiquement ({added} ajoutée(s)).")
+                    }
+                } else if total == 1 {
+                    "1 installation trouvée (déjà dans la liste).".to_string()
+                } else {
+                    format!("{total} installations trouvées (toutes déjà dans la liste).")
+                }
+            }
+            Language::En => {
+                if added > 0 {
+                    if total == 1 {
+                        "Found and added 1 installation automatically.".to_string()
+                    } else {
+                        format!("Found {total} installations automatically ({added} newly added).")
+                    }
+                } else if total == 1 {
+                    "Found 1 installation (already listed).".to_string()
+                } else {
+                    format!("Found {total} installations (all already listed).")
+                }
+            }
+        };
+        self.dir_feedback = Some((msg, true));
     }
 
     fn trigger_update_check(&mut self) {
@@ -419,6 +557,7 @@ impl SettingsState {
         }
 
         self.config.setup_completed = true;
+        self.config.rich_presence_opt_out_notice_pending = false;
         self.config.save(&self.write_path)?;
         autostart::set_enabled(self.autostart_enabled)?;
         Ok(())
@@ -1098,6 +1237,43 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         preview_tel_connecting: tr.conn_status_connecting.into(),
         preview_tel_disabled: tr.conn_status_disabled.into(),
         preview_tel_no_pass: tr.conn_status_missing_pass.into(),
+        rp_title: "Discord Rich Presence".into(),
+        rp_enable_label: match lang {
+            Language::De => "Discord Rich Presence aktivieren",
+            Language::Fr => "Activer Discord Rich Presence",
+            Language::En => "Enable Discord Rich Presence",
+        }
+        .into(),
+        rp_enable_desc: match lang {
+            Language::De => "Zeigt deinen aktuellen Star-Citizen-Status (System, Ort, Schiff, Aktivität) in deinem Discord-Profil an.",
+            Language::Fr => "Affiche votre statut Star Citizen actuel (système, lieu, vaisseau, activité) sur votre profil Discord.",
+            Language::En => "Displays your current Star Citizen status (system, location, ship, activity) on your Discord profile.",
+        }
+        .into(),
+        rp_disabled_hint: match lang {
+            Language::De => "Discord Rich Presence ist deaktiviert. Es wird keine Verbindung zu Discord hergestellt – alle anderen Funktionen (Dashboard, Telemetrie, Bilanz, Blueprints, Sync & Overlay) bleiben aktiv.",
+            Language::Fr => "Discord Rich Presence est désactivée. Aucune connexion à Discord n'est établie — toutes les autres fonctions (Tableau de bord, Télémétrie, Bilan, Plans, Synchro & Overlay) restent actives.",
+            Language::En => "Discord Rich Presence is disabled. No connection to Discord will be made — all other features (Dashboard, Telemetry, Ledger, Blueprints, Sync & Overlay) remain active.",
+        }
+        .into(),
+        rp_optout_notice_text: match lang {
+            Language::De => "Neu: Discord Rich Presence lässt sich jetzt deaktivieren, falls du es nicht benötigst (bleibt für deine bestehende Installation vorerst aktiv).",
+            Language::Fr => "Nouveau : Discord Rich Presence peut désormais être désactivée si vous n'en avez pas besoin (conservée active pour votre installation existante).",
+            Language::En => "New: Discord Rich Presence can now be disabled if you don't need it (kept active for your existing installation).",
+        }
+        .into(),
+        rp_optout_btn_disable: match lang {
+            Language::De => "Deaktivieren",
+            Language::Fr => "Désactiver",
+            Language::En => "Disable",
+        }
+        .into(),
+        rp_optout_btn_dismiss: match lang {
+            Language::De => "Verstanden",
+            Language::Fr => "Compris",
+            Language::En => "Got it",
+        }
+        .into(),
         presets_title: tr.layout_presets_title.into(),
         preset_standard: tr.preset_standard.into(),
         preset_compact: tr.preset_compact.into(),
@@ -1148,6 +1324,12 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         cfg_applied_hint: tr.tel_setup_applied_hint.into(),
         privacy_title: tr.settings_tab_privacy.into(),
         privacy_subtitle: privacy_subtitle.into(),
+        privacy_rp_disabled_hint: match lang {
+            Language::De => "Hinweis: Discord Rich Presence ist derzeit deaktiviert. Diese Filter greifen erst, sobald Rich Presence unter Einstellungen → Rich Presence aktiviert wird.",
+            Language::Fr => "Remarque : Discord Rich Presence est actuellement désactivée. Ces filtres ne s'appliquent qu'une fois Rich Presence activée dans Paramètres → Rich Presence.",
+            Language::En => "Note: Discord Rich Presence is currently disabled. These filters only take effect once Rich Presence is enabled in Settings → Rich Presence.",
+        }
+        .into(),
         general_title: tr.settings_tab_general.into(),
         lang_label: tr.settings_lang_label.into(),
         lang_desc: tr.settings_lang_desc.into(),
@@ -1155,6 +1337,8 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
         env_desc: tr.settings_env_desc.into(),
         dirs_title: tr.settings_dirs_label.into(),
         dirs_desc: tr.settings_dirs_desc.into(),
+        dirs_example: tr.settings_dirs_example.into(),
+        dirs_auto_detect: tr.settings_dirs_auto_detect.into(),
         dirs_add: tr.settings_dirs_add.into(),
         dirs_empty: tr.settings_dirs_empty.into(),
         require_process_label: tr.tray_require_process.into(),
@@ -1217,6 +1401,18 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::De => "Mit aktiver Live-Telemetrie kannst du unter Einstellungen → Notrufe (SOS) ein Popup bei Bewusstlosigkeit einrichten – inkl. Discord-Webhooks, Custom HTTP API oder Medrunners.",
             Language::Fr => "Avec la télémétrie active, configurez dans Paramètres → Alertes (SOS) une fenêtre d'urgence en cas d'inconscience (webhooks Discord, API HTTP ou Medrunners).",
             Language::En => "With Live Telemetry enabled, you can configure an incapacitated distress popup in Settings → Alerts (SOS) for Discord Webhooks, Custom HTTP APIs, or Medrunners.",
+        }
+        .into(),
+        ob_rp_enable_label: match lang {
+            Language::De => "Discord Rich Presence aktivieren?",
+            Language::Fr => "Activer Discord Rich Presence ?",
+            Language::En => "Enable Discord Rich Presence?",
+        }
+        .into(),
+        ob_rp_enable_desc: match lang {
+            Language::De => "Möchtest du deinen Star-Citizen-Status live in deinem Discord-Profil anzeigen? Standardmäßig aus – jederzeit unter Einstellungen → Rich Presence änderbar.",
+            Language::Fr => "Souhaitez-vous afficher votre statut Star Citizen en direct sur votre profil Discord ? Désactivé par défaut — modifiable à tout moment dans Paramètres → Rich Presence.",
+            Language::En => "Would you like to show your Star Citizen status live on your Discord profile? Off by default — can be changed anytime in Settings → Rich Presence.",
         }
         .into(),
         alerts_title: match lang {
@@ -1680,6 +1876,12 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::En => "Discord Paused",
         }
         .into(),
+        dash_rpc_disabled: match lang {
+            Language::De => "Rich Presence aus",
+            Language::Fr => "Rich Presence désactivée",
+            Language::En => "Rich Presence Off",
+        }
+        .into(),
         dash_btn_pause: match lang {
             Language::De => "Pausieren",
             Language::Fr => "Mettre en pause",
@@ -1690,6 +1892,12 @@ pub(crate) fn build_ui_texts(lang: Language) -> UiTexts {
             Language::De => "Fortsetzen",
             Language::Fr => "Reprendre",
             Language::En => "Resume",
+        }
+        .into(),
+        dash_btn_rp_settings: match lang {
+            Language::De => "Rich Presence…",
+            Language::Fr => "Rich Presence…",
+            Language::En => "Rich Presence…",
         }
         .into(),
         dash_card_loc_title: match lang {
@@ -2135,6 +2343,45 @@ fn to_string_model(items: impl IntoIterator<Item = impl Into<SharedString>>) -> 
     ModelRc::new(VecModel::from(vec))
 }
 
+fn build_sc_dir_items(dirs: &[String], lang: Language) -> ModelRc<ScDirItem> {
+    let items: Vec<ScDirItem> = dirs
+        .iter()
+        .map(|dir| {
+            let p = Path::new(dir);
+            let envs = detect_sc_envs(p);
+            let (status_text, found) = if !envs.is_empty() {
+                let joined = envs.join(", ");
+                let text = match lang {
+                    Language::De => format!("Gefunden: {joined}"),
+                    Language::Fr => format!("Trouvé : {joined}"),
+                    Language::En => format!("Found: {joined}"),
+                };
+                (text, true)
+            } else if p.is_dir() {
+                let text = match lang {
+                    Language::De => "Ordner vorhanden – noch kein LIVE/PTU-Unterordner gefunden",
+                    Language::Fr => "Dossier présent – aucun sous-dossier LIVE/PTU trouvé",
+                    Language::En => "Folder exists — no LIVE/PTU subfolder found yet",
+                };
+                (text.to_string(), false)
+            } else {
+                let text = match lang {
+                    Language::De => "Ordner auf diesem PC nicht gefunden",
+                    Language::Fr => "Dossier introuvable sur ce PC",
+                    Language::En => "Folder not found on this PC",
+                };
+                (text.to_string(), false)
+            };
+            ScDirItem {
+                path: dir.as_str().into(),
+                status_text: status_text.into(),
+                found,
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
+
 fn build_slot_items(
     blocks: &[PresenceBlock],
     config: &Config,
@@ -2258,8 +2505,29 @@ fn apply_preset_by_index(config: &mut Config, idx: i32) {
 fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache) {
     let lang = st.active_language();
     let tr = lang.strings();
+    let lang_changed = st.ui_last_lang.get() != Some(lang);
 
-    win.set_tr(build_ui_texts(lang));
+    if lang_changed {
+        win.set_tr(build_ui_texts(lang));
+        win.set_scenario_names(to_string_model(
+            ALL_SCENARIOS.iter().map(|&s| scenario_label(s, lang)),
+        ));
+        win.set_language_options(to_string_model([
+            tr.settings_lang_auto,
+            "Deutsch",
+            "English",
+            "Français",
+        ]));
+        win.set_env_options(to_string_model([
+            tr.tray_env_auto,
+            "LIVE",
+            "PTU",
+            "EPTU",
+            "TECH-PREVIEW",
+        ]));
+        st.ui_last_lang.set(Some(lang));
+        st.ui_sc_dirs_dirty.set(true);
+    }
     win.set_app_version(updater::display_version().into());
     win.set_error_message(st.error_msg.as_deref().unwrap_or("").into());
     win.set_status_message(st.status_msg.as_deref().unwrap_or("").into());
@@ -2295,9 +2563,6 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
     win.set_show_live_data(is_live);
     win.set_telemetry_status_text(tel_status_text.into());
     win.set_telemetry_status_level(tel_status_level);
-    win.set_scenario_names(to_string_model(
-        ALL_SCENARIOS.iter().map(|&s| scenario_label(s, lang)),
-    ));
     let sc_idx = ALL_SCENARIOS
         .iter()
         .position(|&s| s == st.preview_scenario)
@@ -2616,12 +2881,6 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
     }
 
     // General
-    win.set_language_options(to_string_model([
-        tr.settings_lang_auto,
-        "Deutsch",
-        "English",
-        "Français",
-    ]));
     win.set_language_index(match st.config.language.trim().to_ascii_lowercase().as_str() {
         "de" => 1,
         "en" => 2,
@@ -2629,13 +2888,6 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         _ => 0,
     });
 
-    win.set_env_options(to_string_model([
-        tr.tray_env_auto,
-        "LIVE",
-        "PTU",
-        "EPTU",
-        "TECH-PREVIEW",
-    ]));
     win.set_env_index(match st.config.preferred_env.trim() {
         "LIVE" => 1,
         "PTU" => 2,
@@ -2644,9 +2896,21 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         _ => 0,
     });
 
-    win.set_sc_dirs(to_string_model(st.config.sc_base_dirs.iter().map(String::as_str)));
+    if st.ui_sc_dirs_dirty.replace(false) {
+        win.set_sc_dirs(build_sc_dir_items(&st.config.sc_base_dirs, lang));
+    }
+    win.set_is_picking_dir(st.picking_folder.load(Ordering::SeqCst));
+    if let Some((ref msg, ok)) = st.dir_feedback {
+        win.set_dir_feedback(msg.as_str().into());
+        win.set_dir_feedback_ok(ok);
+    } else {
+        win.set_dir_feedback("".into());
+        win.set_dir_feedback_ok(false);
+    }
     win.set_require_running_process(st.config.require_running_process);
     win.set_autostart_enabled(st.autostart_enabled);
+    win.set_rich_presence_enabled(st.config.rich_presence_enabled);
+    win.set_rp_optout_notice_pending(st.config.rich_presence_opt_out_notice_pending);
     let is_checking_update = st.checking_update.lock().map(|g| *g).unwrap_or(false);
     win.set_is_checking_update(is_checking_update);
     if let Ok(guard) = st.update_status.lock() {
@@ -2679,7 +2943,7 @@ fn sync_settings_ui(win: &SettingsWindow, st: &SettingsState, icons: &IconCache)
         (None, Some(e)) => format!("CitizenLink • {e}"),
         (None, None) => "CitizenLink Dashboard".to_string(),
     };
-    win.set_dash_presence_active(!is_presence_paused());
+    win.set_dash_presence_active(st.config.rich_presence_enabled && !is_presence_paused());
     win.set_dash_pilot_headline(pilot_headline.into());
 
     let dash_mode = if let Some(ref snap) = live_snap {
@@ -2875,21 +3139,35 @@ fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCa
     let lang = st.active_language();
     let tr = lang.strings();
 
-    win.set_tr(build_ui_texts(lang));
+    if st.ui_last_lang.get() != Some(lang) {
+        win.set_tr(build_ui_texts(lang));
+        win.set_language_options(to_string_model([
+            tr.settings_lang_auto,
+            "Deutsch",
+            "English",
+            "Français",
+        ]));
+        st.ui_last_lang.set(Some(lang));
+        st.ui_sc_dirs_dirty.set(true);
+    }
     win.set_error_message(st.error_msg.as_deref().unwrap_or("").into());
-    win.set_language_options(to_string_model([
-        tr.settings_lang_auto,
-        "Deutsch",
-        "English",
-        "Français",
-    ]));
     win.set_language_index(match st.config.language.trim().to_ascii_lowercase().as_str() {
         "de" => 1,
         "en" => 2,
         "fr" => 3,
         _ => 0,
     });
-    win.set_sc_dirs(to_string_model(st.config.sc_base_dirs.iter().map(String::as_str)));
+    if st.ui_sc_dirs_dirty.replace(false) {
+        win.set_sc_dirs(build_sc_dir_items(&st.config.sc_base_dirs, lang));
+    }
+    win.set_is_picking_dir(st.picking_folder.load(Ordering::SeqCst));
+    if let Some((ref msg, ok)) = st.dir_feedback {
+        win.set_dir_feedback(msg.as_str().into());
+        win.set_dir_feedback_ok(ok);
+    } else {
+        win.set_dir_feedback("".into());
+        win.set_dir_feedback_ok(false);
+    }
 
     if win.get_passphrase_text().as_str() != st.passphrase_input {
         win.set_passphrase_text(st.passphrase_input.as_str().into());
@@ -2930,6 +3208,7 @@ fn sync_onboarding_ui(win: &OnboardingWindow, st: &SettingsState, icons: &IconCa
     win.set_telemetry_status_level(tel_status_level);
 
     win.set_active_preset(preset_to_index(st.config.layout.preset));
+    win.set_rich_presence_enabled(st.config.rich_presence_enabled);
     win.set_autostart_enabled(st.autostart_enabled);
     win.set_require_running_process(st.config.require_running_process);
 }
@@ -3030,6 +3309,9 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
     });
     bind!(on_use_live_toggled, |st, _w, v| {
         st.use_live_preview = v;
+    });
+    bind!(on_toggle_rich_presence_enabled, |st, _w, v| {
+        st.config.rich_presence_enabled = v;
     });
     bind!(on_select_preset, |st, _w, idx| {
         apply_preset_by_index(&mut st.config, idx);
@@ -3163,6 +3445,7 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
     });
     bind!(on_refresh_cfg, |st, _w| {
         st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
+        st.ui_sc_dirs_dirty.set(true);
     });
 
     bind!(on_toggle_privacy, |st, _w, id, checked| {
@@ -3486,6 +3769,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             _ => "auto",
         }
         .to_string();
+        st.dir_feedback = None;
+        st.ui_sc_dirs_dirty.set(true);
     });
     bind!(on_select_env, |st, _w, idx| {
         st.config.preferred_env = match idx {
@@ -3497,20 +3782,47 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         }
         .to_string();
     });
-    bind!(on_add_sc_dir, |st, _w| {
-        let tr = st.active_language().strings();
-        if let Some(picked) = wizard::pick_folder(tr.wizard_folder_picker_title) {
-            wizard::upsert_sc_base_dir(&mut st.config.sc_base_dirs, &picked);
-            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
-        }
+    {
+        let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        win.on_add_sc_dir(move || {
+            let started = match st_rc.try_borrow() {
+                Ok(st) => st.start_pick_sc_dir(),
+                Err(_) => false,
+            };
+            if started {
+                if let Some(w) = weak.upgrade() {
+                    w.set_is_picking_dir(true);
+                }
+            }
+        });
+    }
+    bind!(on_auto_detect_dirs, |st, _w| {
+        st.auto_detect_sc_dirs();
     });
-    bind!(on_remove_sc_dir, |st, _w, idx| {
-        let idx = idx as usize;
-        if idx < st.config.sc_base_dirs.len() {
-            st.config.sc_base_dirs.remove(idx);
-            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
-        }
-    });
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_remove_sc_dir(move |idx| {
+            let Ok(idx) = usize::try_from(idx) else {
+                return;
+            };
+            let st_rc = Rc::clone(&st_rc);
+            let icons_rc = Rc::clone(&icons_rc);
+            let weak = weak.clone();
+            Timer::single_shot(Duration::from_millis(0), move || {
+                let Ok(mut st) = st_rc.try_borrow_mut() else {
+                    return;
+                };
+                st.status_msg = None;
+                st.remove_sc_dir_at(idx);
+                if let Some(w) = weak.upgrade() {
+                    sync_settings_ui(&w, &st, &icons_rc);
+                }
+            });
+        });
+    }
     bind!(on_toggle_require_process, |st, _w, v| {
         st.config.require_running_process = v;
     });
@@ -3526,6 +3838,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
         st.config.setup_completed = preserved_setup;
         st.port_input = st.config.telemetry_port.to_string();
         st.error_msg = None;
+        st.dir_feedback = None;
+        st.ui_sc_dirs_dirty.set(true);
         populate_sync_tab(&w, &st);
     });
     bind!(on_toggle_widget, |st, _w, id, enabled| {
@@ -3929,8 +4243,8 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                 return;
             }
             if let Some(w) = weak.upgrade() {
-                {
-                    let mut st_mut = st_rc.borrow_mut();
+                if let Ok(mut st_mut) = st_rc.try_borrow_mut() {
+                    let _ = st_mut.drain_picked_sc_dir();
                     st_mut.bp_refresh_tick = st_mut.bp_refresh_tick.wrapping_add(1);
                     let tab = w.get_active_tab();
                     if (tab == 5 || tab == 6) && st_mut.bp_refresh_tick % 5 == 0 {
@@ -3939,17 +4253,17 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                             st_mut.poll_live_log();
                         }
                     }
+                    sync_settings_ui(&w, &st_mut, &icons_rc);
                 }
-                let st = st_rc.borrow();
-                sync_settings_ui(&w, &st, &icons_rc);
             }
         });
     }
 
-    // Fast 40ms timer for live hotkey capture & focus-to-front requests
+    // Fast 40ms timer for live hotkey capture, async folder picker results & focus-to-front requests
     let hotkey_timer = Timer::default();
     {
         let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
         let weak = win.as_weak();
         hotkey_timer.start(SlintTimerMode::Repeated, Duration::from_millis(40), move || {
             let Some(w) = weak.upgrade() else { return };
@@ -3961,8 +4275,13 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
                     crate::overlay_win32::bring_hwnd_to_front(hwnd);
                 }
             }
+            if let Ok(mut st_mut) = st_rc.try_borrow_mut() {
+                if st_mut.drain_picked_sc_dir() {
+                    sync_settings_ui(&w, &st_mut, &icons_rc);
+                }
+            }
             let (slot, started_ms) = {
-                let st = st_rc.borrow();
+                let Ok(st) = st_rc.try_borrow() else { return };
                 (st.recording_hotkey_slot, st.recording_started_ms)
             };
             let Some(slot) = slot else { return };
@@ -3972,12 +4291,16 @@ pub fn run_settings_window_on_tab(initial_tab: i32) -> bool {
             match crate::hotkeys::poll_captured_hotkey() {
                 crate::hotkeys::CaptureResult::Captured(spec) => {
                     set_hotkey_slot_value(&w, slot, &spec);
-                    st_rc.borrow_mut().recording_hotkey_slot = None;
+                    if let Ok(mut st) = st_rc.try_borrow_mut() {
+                        st.recording_hotkey_slot = None;
+                    }
                     crate::config::set_hotkey_recording_active(false);
                     w.set_hk_recording_slot(-1);
                 }
                 crate::hotkeys::CaptureResult::Cancelled => {
-                    st_rc.borrow_mut().recording_hotkey_slot = None;
+                    if let Ok(mut st) = st_rc.try_borrow_mut() {
+                        st.recording_hotkey_slot = None;
+                    }
                     crate::config::set_hotkey_recording_active(false);
                     w.set_hk_recording_slot(-1);
                 }
@@ -4069,21 +4392,49 @@ pub fn run_onboarding_window() -> bool {
             _ => "auto",
         }
         .to_string();
+        st.dir_feedback = None;
+        st.ui_sc_dirs_dirty.set(true);
     });
-    bind_ob!(on_add_sc_dir, |st, _w| {
-        let tr = st.active_language().strings();
-        if let Some(picked) = wizard::pick_folder(tr.wizard_folder_picker_title) {
-            wizard::upsert_sc_base_dir(&mut st.config.sc_base_dirs, &picked);
-            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
-        }
+    {
+        let st_rc = Rc::clone(&state);
+        let weak = win.as_weak();
+        win.on_add_sc_dir(move || {
+            let started = match st_rc.try_borrow() {
+                Ok(st) => st.start_pick_sc_dir(),
+                Err(_) => false,
+            };
+            if started {
+                if let Some(w) = weak.upgrade() {
+                    w.set_is_picking_dir(true);
+                }
+            }
+        });
+    }
+    bind_ob!(on_auto_detect_dirs, |st, _w| {
+        st.auto_detect_sc_dirs();
     });
-    bind_ob!(on_remove_sc_dir, |st, _w, idx| {
-        let idx = idx as usize;
-        if idx < st.config.sc_base_dirs.len() {
-            st.config.sc_base_dirs.remove(idx);
-            st.telemetry_status = telemetry_setup::inspect_telemetry_setup(&st.config.sc_base_dirs);
-        }
-    });
+    {
+        let st_rc = Rc::clone(&state);
+        let icons_rc = Rc::clone(&icons);
+        let weak = win.as_weak();
+        win.on_remove_sc_dir(move |idx| {
+            let Ok(idx) = usize::try_from(idx) else {
+                return;
+            };
+            let st_rc = Rc::clone(&st_rc);
+            let icons_rc = Rc::clone(&icons_rc);
+            let weak = weak.clone();
+            Timer::single_shot(Duration::from_millis(0), move || {
+                let Ok(mut st) = st_rc.try_borrow_mut() else {
+                    return;
+                };
+                st.remove_sc_dir_at(idx);
+                if let Some(w) = weak.upgrade() {
+                    sync_onboarding_ui(&w, &st, &icons_rc);
+                }
+            });
+        });
+    }
     bind_ob!(on_passphrase_edited, |st, _w, val| {
         st.passphrase_input = val.to_string();
         st.passphrase_dirty = true;
@@ -4105,6 +4456,9 @@ pub fn run_onboarding_window() -> bool {
     });
     bind_ob!(on_test_connection, |st, _w| {
         st.trigger_connection_test();
+    });
+    bind_ob!(on_toggle_rich_presence_enabled, |st, _w, v| {
+        st.config.rich_presence_enabled = v;
     });
     bind_ob!(on_select_preset, |st, _w, idx| {
         apply_preset_by_index(&mut st.config, idx);
@@ -4154,8 +4508,10 @@ pub fn run_onboarding_window() -> bool {
                 }
             }
             if let Some(w) = weak.upgrade() {
-                let st = st_rc.borrow();
-                sync_onboarding_ui(&w, &st, &icons_rc);
+                if let Ok(mut st) = st_rc.try_borrow_mut() {
+                    let _ = st.drain_picked_sc_dir();
+                    sync_onboarding_ui(&w, &st, &icons_rc);
+                }
             }
         });
     }

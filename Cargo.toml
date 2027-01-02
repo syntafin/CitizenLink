@@ -1,6 +1,6 @@
 [package]
 name = "citizenlink"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Star Citizen companion tray app for Discord Rich Presence, live telemetry, downed SOS alerts, and log integrations"
